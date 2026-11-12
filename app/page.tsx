@@ -837,262 +837,105 @@ const nameParts = name.split(/\s+/)
 
 
     const scheduledAt = new Date(
-
-
-
       `${consultationDate} ${consultationTime}`
-
-
-
     ).toISOString()
 
-
-
-
-
-
+    // Temporary diagnostics. Do not log customer names, email addresses, or phone numbers.
+    const diagnosticId = `quote-${Date.now()}`
+    console.info("[Dooty Done quote diagnostics] Submission started", {
+      diagnosticId,
+      consultationDate,
+      consultationTime,
+      scheduledAt,
+      timestamp: new Date().toISOString(),
+    })
 
     const { error } = await supabase.rpc("submit_quote_request", {
-
-
-
       p_first_name: firstName,
-
-
-
       p_last_name: lastName,
-
-
-
       p_phone: phone,
-
-
-
       p_email: email,
-
-
-
       p_address: address,
-
-
-
       p_zip_code: zipCode,
-
-
-
       p_number_of_dogs: numberOfDogs,
-
-
-
       p_service: service,
-
-
-
       p_scheduled_at: scheduledAt,
-
-
-
       p_notes: notes || null,
-
-
-
     })
-
-
-
-
-
-
 
     if (error) {
-
-
-
-      console.error("Quote submission error:", {
-
-
-
+      console.error("[Dooty Done quote diagnostics] Supabase booking failed", {
+        diagnosticId,
         message: error.message,
-
-
-
         details: error.details,
-
-
-
         hint: error.hint,
-
-
-
         code: error.code,
-
-
-
+        timestamp: new Date().toISOString(),
       })
 
-
-
-
-
-
-
       alert(
-
-
-
         `There was a problem submitting your request: ${error.message}`
-
-
-
       )
-
-
-
       return
-
-
-
     }
 
-
-
-
-
-
-
-    const notificationResponse = await fetch("/api/send-notification", {
-
-
-
-      method: "POST",
-
-
-
-      headers: {
-
-
-
-        "Content-Type": "application/json",
-
-
-
-      },
-
-
-
-      body: JSON.stringify({
-
-
-
-        name,
-
-
-
-        email,
-
-
-
-        phone,
-
-
-
-        address,
-
-
-
-        zipCode,
-        dogs: dogsValue,
-
-
-
-        service,
-
-
-
-        consultationDate,
-
-
-
-        consultationTime,
-
-
-
-        notes,
-
-
-
-      }),
-
-
-
+    console.info("[Dooty Done quote diagnostics] Supabase booking succeeded", {
+      diagnosticId,
+      scheduledAt,
+      timestamp: new Date().toISOString(),
     })
 
+    const notificationResponse = await fetch("/api/send-notification", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        name,
+        email,
+        phone,
+        address,
+        zipCode,
+        dogs: dogsValue,
+        service,
+        consultationDate,
+        consultationTime,
+        notes,
+      }),
+    })
 
-
-
-
-
+    const notificationResult = await notificationResponse.json().catch(() => null)
+    console.info("[Dooty Done quote diagnostics] Notification response received", {
+      diagnosticId,
+      httpStatus: notificationResponse.status,
+      ok: notificationResponse.ok,
+      response: notificationResult,
+      timestamp: new Date().toISOString(),
+    })
 
     if (!notificationResponse.ok) {
-
-
-
-      const notificationResult = await notificationResponse.json().catch(() => null)
-
-
-
-
-
-
-
-      console.error("Notification error:", notificationResult)
-
-
-
-
-
-
+      console.error("[Dooty Done quote diagnostics] Notification endpoint failed", {
+        diagnosticId,
+        httpStatus: notificationResponse.status,
+        response: notificationResult,
+        timestamp: new Date().toISOString(),
+      })
 
       alert(
-
-
-
         "Your quote request was booked successfully, but we could not send the business notification email. The appointment is still saved."
-
-
-
       )
-
-
-
     } else {
-
-
-
       setConfirmationEmail(email)
       setSubmissionComplete(true)
-
-
-
+      console.info("[Dooty Done quote diagnostics] Success confirmation displayed", {
+        diagnosticId,
+        timestamp: new Date().toISOString(),
+      })
     }
 
-
-
-
-
-
-
     form.reset()
-
-
-
     setSelectedDate("")
-
-
-
     setSelectedTime("")
-
-
 
   }
 
