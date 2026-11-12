@@ -495,6 +495,26 @@ export default function AdminDashboard() {
     setAvailabilityBusy(false)
   }
 
+  const getStandardQuotePrice = (frequency: string, numberOfDogs: number | null) => {
+    if (!numberOfDogs || numberOfDogs < 1) return ""
+
+    const additionalDogCharge = (numberOfDogs - 1) * 5
+
+    switch (frequency) {
+      case "weekly":
+        return String(20 + additionalDogCharge)
+      case "biweekly":
+        return String(25 + additionalDogCharge)
+      case "twice-weekly":
+        return String(35 + additionalDogCharge)
+      case "one-time":
+        // One-time cleanups start at $25 and may need a custom quote.
+        return "25"
+      default:
+        return ""
+    }
+  }
+
   const handleCustomerSelection = (customerId: string) => {
     setQuoteCustomerId(customerId)
     setQuoteAppointmentId("")
@@ -515,6 +535,15 @@ export default function AdminDashboard() {
       const requestedService = latestAppointment.notes?.split(" | ")[0]?.trim() || ""
       if (requestedService) {
         setQuoteFrequency(requestedService)
+        const selectedCustomer = customers.find(
+          (customer) => customer.id === Number(customerId)
+        )
+        setQuotePrice(
+          getStandardQuotePrice(
+            requestedService,
+            selectedCustomer?.number_of_dogs ?? null
+          )
+        )
       }
     }
 
@@ -570,8 +599,17 @@ export default function AdminDashboard() {
       const selectedAppointment = appointments.find(
         (appointment) => appointment.id === Number(appointmentId)
       )
-      setQuoteFrequency(
+      const requestedService =
         selectedAppointment?.notes?.split(" | ")[0]?.trim() || ""
+      setQuoteFrequency(requestedService)
+      const selectedCustomer = customers.find(
+        (customer) => customer.id === selectedAppointment?.customer_id
+      )
+      setQuotePrice(
+        getStandardQuotePrice(
+          requestedService,
+          selectedCustomer?.number_of_dogs ?? null
+        )
       )
       setQuoteStatus("pending")
       setQuoteNotes("")
@@ -3448,7 +3486,7 @@ export default function AdminDashboard() {
                       onChange={(event) =>
                         setQuotePrice(event.target.value)
                       }
-                      placeholder="35.00"
+                      placeholder="Auto-calculated from request"
                       required
                       className="w-full rounded-2xl border border-[#0A1821]/15 bg-white px-4 py-3.5 outline-none transition focus:border-[#678739] focus:ring-2 focus:ring-[#678739]/15"
                     />
@@ -3465,9 +3503,19 @@ export default function AdminDashboard() {
                     <select
                       id="quote-frequency"
                       value={quoteFrequency}
-                      onChange={(event) =>
-                        setQuoteFrequency(event.target.value)
-                      }
+                      onChange={(event) => {
+                        const nextFrequency = event.target.value
+                        setQuoteFrequency(nextFrequency)
+                        const selectedCustomer = customers.find(
+                          (customer) => customer.id === Number(quoteCustomerId)
+                        )
+                        setQuotePrice(
+                          getStandardQuotePrice(
+                            nextFrequency,
+                            selectedCustomer?.number_of_dogs ?? null
+                          )
+                        )
+                      }}
                       className="w-full rounded-2xl border border-[#0A1821]/15 bg-white px-4 py-3.5 outline-none transition focus:border-[#678739] focus:ring-2 focus:ring-[#678739]/15"
                     >
                       <option value="">Select frequency</option>
