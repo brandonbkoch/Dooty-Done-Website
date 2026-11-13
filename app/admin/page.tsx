@@ -152,6 +152,8 @@ export default function AdminDashboard() {
   const [recurringFreeCleanupChoice, setRecurringFreeCleanupChoice] = useState<"today" | "later" | "declined" | "">("")
   const [activationDay, setActivationDay] = useState("")
   const [activationTime, setActivationTime] = useState("")
+  const [activationSecondDay, setActivationSecondDay] = useState("")
+  const [activationSecondTime, setActivationSecondTime] = useState("")
   const [recurringBusy, setRecurringBusy] = useState(false)
   const [paymentSetupBusy, setPaymentSetupBusy] = useState(false)
 
@@ -721,6 +723,8 @@ export default function AdminDashboard() {
     setRecurringFreeCleanupChoice(selectedCustomer?.free_cleanup_choice || "")
     setActivationDay("")
     setActivationTime("")
+    setActivationSecondDay("")
+    setActivationSecondTime("")
 
     const acceptedQuote = quotes.find(
       (quote) =>
@@ -793,6 +797,19 @@ export default function AdminDashboard() {
         setActivationDay(String(existingSchedule.day_of_week))
         setActivationTime(existingSchedule.service_time.slice(0, 5))
       }
+
+      const secondExistingSchedule = recurringSchedules
+        .filter(
+          (schedule) =>
+            schedule.customer_service_id === existingService.id &&
+            schedule.active
+        )
+        .sort((a, b) => a.id - b.id)[1]
+
+      if (secondExistingSchedule) {
+        setActivationSecondDay(String(secondExistingSchedule.day_of_week))
+        setActivationSecondTime(secondExistingSchedule.service_time.slice(0, 5))
+      }
     } else {
       const today = new Date()
       const localToday = new Date(
@@ -815,6 +832,11 @@ export default function AdminDashboard() {
     )
 
     if (!selectedService) return
+
+    if (selectedService.frequency !== "twice-weekly") {
+      setActivationSecondDay("")
+      setActivationSecondTime("")
+    }
 
     const selectedCustomer = customers.find(
       (customer) => customer.id === Number(recurringCustomerId)
@@ -938,10 +960,12 @@ export default function AdminDashboard() {
       !recurringPrice ||
       !recurringStartDate ||
       activationDay === "" ||
-      !activationTime
+      !activationTime ||
+      (recurringServicesOnly.find((service) => service.id === Number(recurringServiceId))?.frequency === "twice-weekly" &&
+        (activationSecondDay === "" || !activationSecondTime))
     ) {
       setErrorMessage(
-        "Please choose a customer, service, agreed price, start date, service day, and service time."
+        "Please choose a customer, service, agreed price, start date, and all required service days and times."
       )
       return
     }
@@ -963,6 +987,11 @@ export default function AdminDashboard() {
 
     if (!selectedCustomer || !selectedService) {
       setErrorMessage("Please select a valid customer and recurring service.")
+      return
+    }
+
+    if (selectedService.frequency === "twice-weekly" && activationDay === activationSecondDay) {
+      setErrorMessage("Twice-weekly service must use two different days. Please choose a different second service day.")
       return
     }
 
@@ -1095,29 +1124,65 @@ export default function AdminDashboard() {
       return
     }
 
-    const schedulePayload = {
-      day_of_week: Number(activationDay),
-      service_time: activationTime,
-      active: true,
-      notes: recurringNotes || null,
-    }
+    const schedulePayloads = [
+      {
+        day_of_week: Number(activationDay),
+        service_time: activationTime,
+        active: true,
+        notes: recurringNotes || null,
+      },
+      ...(selectedService.frequency === "twice-weekly"
+        ? [
+            {
+              day_of_week: Number(activationSecondDay),
+              service_time: activationSecondTime,
+              active: true,
+              notes: recurringNotes || null,
+            },
+          ]
+        : []),
+    ]
 
     let scheduleError = null
 
-    if (existingSchedules && existingSchedules.length > 0) {
-      const { error } = await supabase
-        .from("recurring_schedules")
-        .update(schedulePayload)
-        .eq("id", existingSchedules[0].id)
+    for (let index = 0; index < schedulePayloads.length; index += 1) {
+      const existingSchedule = existingSchedules?.[index]
+      const payload = schedulePayloads[index]
 
-      scheduleError = error
-    } else {
+      if (existingSchedule) {
+        const { error } = await supabase
+          .from("recurring_schedules")
+          .update(payload)
+          .eq("id", existingSchedule.id)
+        if (error) {
+          scheduleError = error
+          break
+        }
+      } else {
+        const { error } = await supabase
+          .from("recurring_schedules")
+          .insert({
+            customer_service_id: customerServiceId,
+            ...payload,
+          })
+        if (error) {
+          scheduleError = error
+          break
+        }
+      }
+    }
+
+    // If the service is no longer twice weekly, deactivate any leftover
+    // active schedule rows beyond the one required by its frequency.
+    if (!scheduleError && (existingSchedules?.length || 0) > schedulePayloads.length) {
+      const extraScheduleIds = existingSchedules!
+        .slice(schedulePayloads.length)
+        .map((schedule) => schedule.id)
+
       const { error } = await supabase
         .from("recurring_schedules")
-        .insert({
-          customer_service_id: customerServiceId,
-          ...schedulePayload,
-        })
+        .update({ active: false })
+        .in("id", extraScheduleIds)
 
       scheduleError = error
     }
@@ -1125,7 +1190,7 @@ export default function AdminDashboard() {
     if (scheduleError) {
       console.error("Save recurring schedule error:", scheduleError)
       setErrorMessage(
-        "The recurring customer was activated, but the service schedule could not be saved."
+        "The recurring customer was activated, but one or more service days could not be saved. Please review the schedule before sending the payment link."
       )
       setRecurringBusy(false)
       await loadDashboard()
@@ -1142,8 +1207,11 @@ export default function AdminDashboard() {
 
     alert(
       `${selectedCustomer.first_name} ${selectedCustomer.last_name} is now an active recurring customer.\n\n` +
-        `${selectedService.name} is scheduled for ${dayNames[Number(activationDay)]} at ${formatServiceTime(activationTime)}.\n\n` +
-        "Next step: send the customer their secure payment setup link."
+        `${selectedService.name} is scheduled for ${dayNames[Number(activationDay)]} at ${formatServiceTime(activationTime)}` +
+        (selectedService.frequency === "twice-weekly"
+          ? ` and ${dayNames[Number(activationSecondDay)]} at ${formatServiceTime(activationSecondTime)}.`
+          : ".") +
+        "\n\nNext step: send the customer their secure payment setup link."
     )
   }
 
@@ -3843,6 +3911,52 @@ export default function AdminDashboard() {
                       className="w-full rounded-2xl border border-[#0A1821]/15 bg-white px-4 py-3.5 outline-none transition focus:border-[#678739] focus:ring-2 focus:ring-[#678739]/15 disabled:bg-[#F5F5F5]"
                     />
                   </div>
+
+                  {recurringServicesOnly.find((service) => service.id === Number(recurringServiceId))?.frequency === "twice-weekly" && (
+                    <>
+                      <div>
+                        <label
+                          htmlFor="recurring-second-day"
+                          className="mb-2 block text-sm font-extrabold"
+                        >
+                          Second Service Day
+                        </label>
+                        <select
+                          id="recurring-second-day"
+                          value={activationSecondDay}
+                          onChange={(event) => setActivationSecondDay(event.target.value)}
+                          required
+                          disabled={!recurringCustomerId}
+                          className="w-full rounded-2xl border border-[#0A1821]/15 bg-white px-4 py-3.5 outline-none transition focus:border-[#678739] focus:ring-2 focus:ring-[#678739]/15 disabled:bg-[#F5F5F5]"
+                        >
+                          <option value="" disabled>Select second day</option>
+                          {dayNames.map((day, index) => (
+                            <option key={day} value={index} disabled={String(index) === activationDay}>
+                              {day}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+
+                      <div>
+                        <label
+                          htmlFor="recurring-second-time"
+                          className="mb-2 block text-sm font-extrabold"
+                        >
+                          Second Service Time
+                        </label>
+                        <input
+                          id="recurring-second-time"
+                          type="time"
+                          value={activationSecondTime}
+                          onChange={(event) => setActivationSecondTime(event.target.value)}
+                          required
+                          disabled={!recurringCustomerId}
+                          className="w-full rounded-2xl border border-[#0A1821]/15 bg-white px-4 py-3.5 outline-none transition focus:border-[#678739] focus:ring-2 focus:ring-[#678739]/15 disabled:bg-[#F5F5F5]"
+                        />
+                      </div>
+                    </>
+                  )}
                 </div>
 
                 <div>

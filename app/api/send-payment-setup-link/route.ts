@@ -24,6 +24,84 @@ const adminSupabase = createClient(
   }
 )
 
+const TIME_ZONE = "America/Denver"
+
+function getZonedDateParts(date: Date) {
+  const parts = new Intl.DateTimeFormat("en-US", {
+    timeZone: TIME_ZONE,
+    hourCycle: "h23",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
+  }).formatToParts(date)
+
+  const values: Record<string, string> = {}
+  for (const part of parts) {
+    if (part.type !== "literal") values[part.type] = part.value
+  }
+
+  return {
+    year: Number(values.year),
+    month: Number(values.month),
+    day: Number(values.day),
+    hour: Number(values.hour),
+    minute: Number(values.minute),
+    second: Number(values.second),
+  }
+}
+
+function getColoradoDateKey(date: Date) {
+  const parts = getZonedDateParts(date)
+  return `${parts.year}-${String(parts.month).padStart(2, "0")}-${String(parts.day).padStart(2, "0")}`
+}
+
+function dateKeyToUtcDate(dateKey: string) {
+  const [year, month, day] = dateKey.split("-").map(Number)
+  return new Date(Date.UTC(year, month - 1, day))
+}
+
+function addDaysToDateKey(dateKey: string, days: number) {
+  const date = dateKeyToUtcDate(dateKey)
+  date.setUTCDate(date.getUTCDate() + days)
+  return `${date.getUTCFullYear()}-${String(date.getUTCMonth() + 1).padStart(2, "0")}-${String(date.getUTCDate()).padStart(2, "0")}`
+}
+
+function getDateKeyDayOfWeek(dateKey: string) {
+  return dateKeyToUtcDate(dateKey).getUTCDay()
+}
+
+function getColoradoOffsetMinutes(utcDate: Date) {
+  const parts = getZonedDateParts(utcDate)
+  const asIfUtc = Date.UTC(parts.year, parts.month - 1, parts.day, parts.hour, parts.minute, parts.second)
+  return Math.round((asIfUtc - utcDate.getTime()) / 60000)
+}
+
+function coloradoLocalDateTimeToUtc(dateKey: string, timeString: string) {
+  const [year, month, day] = dateKey.split("-").map(Number)
+  const [hours, minutes] = timeString.slice(0, 5).split(":").map(Number)
+  const guess = new Date(Date.UTC(year, month - 1, day, hours, minutes, 0, 0))
+  const firstOffset = getColoradoOffsetMinutes(guess)
+  let result = new Date(guess.getTime() - firstOffset * 60000)
+  const secondOffset = getColoradoOffsetMinutes(result)
+  if (secondOffset !== firstOffset) result = new Date(guess.getTime() - secondOffset * 60000)
+  return result
+}
+
+function formatColoradoDateTime(date: Date) {
+  return new Intl.DateTimeFormat("en-US", {
+    timeZone: TIME_ZONE,
+    weekday: "long",
+    month: "long",
+    day: "numeric",
+    year: "numeric",
+    hour: "numeric",
+    minute: "2-digit",
+  }).format(date)
+}
+
 export async function POST(request: Request) {
   try {
     if (!process.env.RESEND_API_KEY) {
@@ -154,6 +232,196 @@ export async function POST(request: Request) {
         { status: 400 }
       )
     }
+
+    // A quote alone is not enough: the customer must already be activated
+    // as a recurring customer and have at least one saved active schedule.
+    const { data: customerService, error: customerServiceError } = await adminSupabase
+      .from("customer_services")
+      .select("id, service_id, start_date, status")
+      .eq("customer_id", customerId)
+      .eq("status", "active")
+      .order("id", { ascending: false })
+      .limit(1)
+      .maybeSingle()
+
+    if (customerServiceError) {
+      console.error("Load active recurring customer service error:", customerServiceError)
+      return Response.json(
+        { error: "We couldn't verify that this customer has been activated for recurring service." },
+        { status: 500 }
+      )
+    }
+
+    if (!customerService) {
+      return Response.json(
+        { error: "Activate this customer as a recurring customer before sending the payment setup link." },
+        { status: 400 }
+      )
+    }
+
+    const { data: service, error: serviceError } = await adminSupabase
+      .from("services")
+      .select("id, frequency, active")
+      .eq("id", customerService.service_id)
+      .eq("active", true)
+      .maybeSingle()
+
+    if (serviceError || !service || service.frequency !== quote.service_frequency) {
+      console.error("Verify recurring service error:", serviceError)
+      return Response.json(
+        { error: "The customer's active recurring service does not match the accepted quote. Please review the recurring setup before sending the payment link." },
+        { status: 400 }
+      )
+    }
+
+    if (!customerService.start_date) {
+      return Response.json(
+        { error: "A recurring service start date is required before sending the payment setup link." },
+        { status: 400 }
+      )
+    }
+
+    const { data: recurringSchedules, error: schedulesError } = await adminSupabase
+      .from("recurring_schedules")
+      .select("id, day_of_week, service_time")
+      .eq("customer_service_id", customerService.id)
+      .eq("active", true)
+
+    if (schedulesError) {
+      console.error("Load recurring service schedule error:", schedulesError)
+      return Response.json(
+        { error: "We couldn't load the customer's recurring service schedule." },
+        { status: 500 }
+      )
+    }
+
+    if (!recurringSchedules || recurringSchedules.length === 0) {
+      return Response.json(
+        { error: "Save at least one recurring service day and time before sending the payment setup link." },
+        { status: 400 }
+      )
+    }
+
+    const validSchedules = recurringSchedules.filter((schedule) =>
+      Number.isInteger(Number(schedule.day_of_week)) &&
+      Number(schedule.day_of_week) >= 0 &&
+      Number(schedule.day_of_week) <= 6 &&
+      /^([01]\d|2[0-3]):[0-5]\d(:[0-5]\d)?$/.test(String(schedule.service_time || ""))
+    )
+
+    if (validSchedules.length !== recurringSchedules.length) {
+      return Response.json(
+        { error: "One or more recurring service days or times are incomplete. Please correct the schedule before sending the payment setup link." },
+        { status: 400 }
+      )
+    }
+
+    // Twice-weekly service must have two distinct active service days.
+    // This prevents sending a welcome/payment email with an incomplete schedule.
+    if (quote.service_frequency === "twice-weekly") {
+      const distinctScheduledDays = new Set(
+        validSchedules.map((schedule) => Number(schedule.day_of_week))
+      )
+
+      if (distinctScheduledDays.size < 2) {
+        return Response.json(
+          {
+            error:
+              "This customer is set up for twice-weekly service, but two different service days are not saved. Please return to recurring customer setup, add the second service day and time, and activate the customer again before sending the payment setup link.",
+          },
+          { status: 400 }
+        )
+      }
+    }
+
+    const now = new Date()
+    const scheduleIds = validSchedules.map((schedule) => schedule.id)
+    const { data: upcomingJobs, error: jobsError } = await adminSupabase
+      .from("jobs")
+      .select("scheduled_for, recurring_schedule_id")
+      .in("recurring_schedule_id", scheduleIds)
+      .gte("scheduled_for", now.toISOString())
+      .order("scheduled_for", { ascending: true })
+      .limit(1)
+
+    if (jobsError) {
+      console.error("Load first upcoming recurring job error:", jobsError)
+      return Response.json(
+        { error: "We couldn't verify the first scheduled service visit. Please try again." },
+        { status: 500 }
+      )
+    }
+
+    // The daily job generator may not have run yet after activation. In that
+    // case, calculate the first visit using the same schedule rules as cron.
+    let firstVisit: Date | null = upcomingJobs?.[0]?.scheduled_for
+      ? new Date(upcomingJobs[0].scheduled_for)
+      : null
+
+    if (!firstVisit || Number.isNaN(firstVisit.getTime())) {
+      const startDateKey = String(customerService.start_date).slice(0, 10)
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(startDateKey) || Number.isNaN(dateKeyToUtcDate(startDateKey).getTime())) {
+        return Response.json(
+          { error: "The recurring service start date is invalid. Please correct it before sending the payment setup link." },
+          { status: 400 }
+        )
+      }
+      const todayKey = getColoradoDateKey(now)
+      const candidates: Date[] = []
+
+      for (const schedule of validSchedules) {
+        const scheduleDay = Number(schedule.day_of_week)
+        let cursor: string
+
+        if (quote.service_frequency === "biweekly") {
+          const startDay = getDateKeyDayOfWeek(startDateKey)
+          const offset = (scheduleDay - startDay + 7) % 7
+          cursor = addDaysToDateKey(startDateKey, offset)
+          while (cursor < todayKey) cursor = addDaysToDateKey(cursor, 14)
+        } else {
+          cursor = todayKey
+          while (getDateKeyDayOfWeek(cursor) !== scheduleDay || cursor < startDateKey) {
+            cursor = addDaysToDateKey(cursor, 1)
+          }
+        }
+
+        let candidate = coloradoLocalDateTimeToUtc(cursor, schedule.service_time)
+        if (quote.service_frequency === "biweekly") {
+          while (candidate < now) {
+            cursor = addDaysToDateKey(cursor, 14)
+            candidate = coloradoLocalDateTimeToUtc(cursor, schedule.service_time)
+          }
+        } else if (candidate < now) {
+          cursor = addDaysToDateKey(cursor, 7)
+          candidate = coloradoLocalDateTimeToUtc(cursor, schedule.service_time)
+        }
+
+        candidates.push(candidate)
+      }
+
+      candidates.sort((a, b) => a.getTime() - b.getTime())
+      firstVisit = candidates[0] ?? null
+    }
+
+    if (!firstVisit || Number.isNaN(firstVisit.getTime())) {
+      return Response.json(
+        { error: "We couldn't determine the customer's first scheduled visit. Please review the start date and recurring schedule." },
+        { status: 400 }
+      )
+    }
+
+    const weekdayNames = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"]
+    const recurringScheduleText = validSchedules
+      .slice()
+      .sort((a, b) => Number(a.day_of_week) - Number(b.day_of_week))
+      .map((schedule) => {
+        const [hourText, minuteText] = String(schedule.service_time).slice(0, 5).split(":")
+        const hour = Number(hourText)
+        const displayHour = hour % 12 || 12
+        const period = hour >= 12 ? "PM" : "AM"
+        return `${weekdayNames[Number(schedule.day_of_week)]} at ${displayHour}:${minuteText} ${period}`
+      })
+      .join("<br />")
 
     const {
       data: existingPaymentMethod,
@@ -302,6 +570,19 @@ export async function POST(request: Request) {
               </p>
             </div>
 
+            <div style="margin: 0 0 22px;">
+              <h2 style="margin: 0 0 8px; font-size: 18px;">What to expect</h2>
+              <p style="margin: 6px 0;">
+                We're excited to take one more chore off your hands! On each scheduled visit, we'll arrive during your agreed service time and scoop the accessible areas of your yard.
+              </p>
+              <p style="margin: 6px 0;">
+                Before we arrive, please make sure we can access the yard, gates are unlocked or access instructions have been provided, and pets are safely inside or otherwise kept clear of the area while we work.
+              </p>
+              <p style="margin: 6px 0;">
+                If there are any special instructions or areas we should know about, just reply to this email and let us know.
+              </p>
+            </div>
+
             <div
               style="
                 background: #FEFBF7;
@@ -327,6 +608,16 @@ export async function POST(request: Request) {
               <p style="margin: 6px 0;">
                 <strong>Price:</strong>
                 ${escapeHtml(priceText)}
+              </p>
+
+              <p style="margin: 6px 0;">
+                <strong>First scheduled visit:</strong>
+                ${escapeHtml(formatColoradoDateTime(firstVisit))}
+              </p>
+
+              <p style="margin: 6px 0;">
+                <strong>Recurring schedule:</strong><br />
+                ${recurringScheduleText}
               </p>
 
               <p
