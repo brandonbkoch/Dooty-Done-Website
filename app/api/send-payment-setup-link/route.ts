@@ -151,19 +151,20 @@ export async function POST(request: Request) {
     const body = (await request.json()) as {
       customerId?: number
       quoteId?: number
+      source?: "manual"
     }
 
     const customerId = Number(body.customerId)
-    const quoteId = Number(body.quoteId)
+    const isManualRegistration = body.source === "manual" && body.quoteId === undefined
+    const quoteId = body.quoteId === undefined ? null : Number(body.quoteId)
 
     if (
       !Number.isInteger(customerId) ||
       customerId < 1 ||
-      !Number.isInteger(quoteId) ||
-      quoteId < 1
+      (!isManualRegistration && (!Number.isInteger(quoteId) || Number(quoteId) < 1))
     ) {
       return Response.json(
-        { error: "A valid customer and quote are required." },
+        { error: "A valid customer and the appropriate quote or manual-registration source are required." },
         { status: 400 }
       )
     }
@@ -190,47 +191,59 @@ export async function POST(request: Request) {
       )
     }
 
-    const { data: quote, error: quoteError } = await adminSupabase
-      .from("quotes")
-      .select("id, customer_id, quoted_price, service_frequency, status")
-      .eq("id", quoteId)
-      .single()
+    let serviceFrequency: string | null = null
+    let agreedPrice: number | string | null = null
 
-    if (quoteError || !quote) {
-      console.error("Load quote for payment setup error:", quoteError)
+    if (isManualRegistration) {
+      const { data: manualCustomerService, error: manualServiceError } = await adminSupabase
+        .from("customer_services")
+        .select("id, service_id, start_date, status, agreed_price")
+        .eq("customer_id", customerId)
+        .eq("status", "active")
+        .order("id", { ascending: false })
+        .limit(1)
+        .maybeSingle()
 
-      return Response.json(
-        { error: "Quote could not be found." },
-        { status: 404 }
-      )
-    }
+      if (manualServiceError || !manualCustomerService) {
+        console.error("Load manual recurring customer service error:", manualServiceError)
+        return Response.json({ error: "A manually registered customer must have an active recurring service before payment setup." }, { status: 400 })
+      }
 
-    if (quote.customer_id !== customerId) {
-      return Response.json(
-        { error: "That quote does not belong to this customer." },
-        { status: 400 }
-      )
-    }
+      const { data: manualService, error: manualServiceLookupError } = await adminSupabase
+        .from("services")
+        .select("id, frequency, active")
+        .eq("id", manualCustomerService.service_id)
+        .eq("active", true)
+        .maybeSingle()
 
-    if (quote.status !== "accepted") {
-      return Response.json(
-        {
-          error:
-            "The quote must be accepted before sending the payment setup link.",
-        },
-        { status: 400 }
-      )
-    }
+      if (manualServiceLookupError || !manualService || !["weekly", "biweekly", "twice-weekly"].includes(manualService.frequency)) {
+        console.error("Verify manual recurring service error:", manualServiceLookupError)
+        return Response.json({ error: "The customer's active service is not a valid recurring service." }, { status: 400 })
+      }
+      serviceFrequency = manualService.frequency
+      agreedPrice = manualCustomerService.agreed_price
+    } else {
+      const { data: quote, error: quoteError } = await adminSupabase
+        .from("quotes")
+        .select("id, customer_id, quoted_price, service_frequency, status")
+        .eq("id", quoteId)
+        .single()
 
-    if (
-      !["weekly", "biweekly", "twice-weekly"].includes(
-        quote.service_frequency || ""
-      )
-    ) {
-      return Response.json(
-        { error: "The accepted quote is not a recurring service." },
-        { status: 400 }
-      )
+      if (quoteError || !quote) {
+        console.error("Load quote for payment setup error:", quoteError)
+        return Response.json({ error: "Quote could not be found." }, { status: 404 })
+      }
+      if (quote.customer_id !== customerId) {
+        return Response.json({ error: "That quote does not belong to this customer." }, { status: 400 })
+      }
+      if (quote.status !== "accepted") {
+        return Response.json({ error: "The quote must be accepted before sending the payment setup link." }, { status: 400 })
+      }
+      if (!["weekly", "biweekly", "twice-weekly"].includes(quote.service_frequency || "")) {
+        return Response.json({ error: "The accepted quote is not a recurring service." }, { status: 400 })
+      }
+      serviceFrequency = quote.service_frequency
+      agreedPrice = quote.quoted_price
     }
 
     // A quote alone is not enough: the customer must already be activated
@@ -266,7 +279,7 @@ export async function POST(request: Request) {
       .eq("active", true)
       .maybeSingle()
 
-    if (serviceError || !service || service.frequency !== quote.service_frequency) {
+    if (serviceError || !service || service.frequency !== serviceFrequency) {
       console.error("Verify recurring service error:", serviceError)
       return Response.json(
         { error: "The customer's active recurring service does not match the accepted quote. Please review the recurring setup before sending the payment link." },
@@ -318,7 +331,7 @@ export async function POST(request: Request) {
 
     // Twice-weekly service must have two distinct active service days.
     // This prevents sending a welcome/payment email with an incomplete schedule.
-    if (quote.service_frequency === "twice-weekly") {
+    if (serviceFrequency === "twice-weekly") {
       const distinctScheduledDays = new Set(
         validSchedules.map((schedule) => Number(schedule.day_of_week))
       )
@@ -373,7 +386,7 @@ export async function POST(request: Request) {
         const scheduleDay = Number(schedule.day_of_week)
         let cursor: string
 
-        if (quote.service_frequency === "biweekly") {
+        if (serviceFrequency === "biweekly") {
           const startDay = getDateKeyDayOfWeek(startDateKey)
           const offset = (scheduleDay - startDay + 7) % 7
           cursor = addDaysToDateKey(startDateKey, offset)
@@ -386,7 +399,7 @@ export async function POST(request: Request) {
         }
 
         let candidate = coloradoLocalDateTimeToUtc(cursor, schedule.service_time)
-        if (quote.service_frequency === "biweekly") {
+        if (serviceFrequency === "biweekly") {
           while (candidate < now) {
             cursor = addDaysToDateKey(cursor, 14)
             candidate = coloradoLocalDateTimeToUtc(cursor, schedule.service_time)
@@ -457,14 +470,15 @@ export async function POST(request: Request) {
     }
 
     // Invalidate any older unused setup links for this same quote.
-    const { error: invalidateError } = await adminSupabase
+    let invalidateQuery = adminSupabase
       .from("customer_setup_tokens")
-      .update({
-        used_at: new Date().toISOString(),
-      })
+      .update({ used_at: new Date().toISOString() })
       .eq("customer_id", customerId)
-      .eq("quote_id", quoteId)
       .is("used_at", null)
+    invalidateQuery = quoteId === null
+      ? invalidateQuery.is("quote_id", null)
+      : invalidateQuery.eq("quote_id", quoteId)
+    const { error: invalidateError } = await invalidateQuery
 
     if (invalidateError) {
       console.error(
@@ -517,16 +531,19 @@ export async function POST(request: Request) {
       encodeURIComponent(token)
 
     const frequencyLabel =
-      quote.service_frequency === "weekly"
+      serviceFrequency === "weekly"
         ? "Weekly"
-        : quote.service_frequency === "biweekly"
+        : serviceFrequency === "biweekly"
           ? "Bi-Weekly"
           : "Twice Weekly"
 
     const priceText =
-      quote.quoted_price !== null &&
-      quote.quoted_price !== undefined
-        ? `$${Number(quote.quoted_price).toFixed(2)} per visit`
+      agreedPrice !== null && agreedPrice !== undefined
+        ? serviceFrequency === "twice-weekly"
+          ? `$${Number(agreedPrice).toFixed(2)} per week ($${(Number(agreedPrice) / 2).toFixed(2)} after each completed visit)`
+          : serviceFrequency === "biweekly"
+            ? `$${Number(agreedPrice).toFixed(2)} per completed visit (every other week)`
+            : `$${Number(agreedPrice).toFixed(2)} per weekly visit`
         : "your agreed recurring service price"
 
     const { data, error: emailError } =

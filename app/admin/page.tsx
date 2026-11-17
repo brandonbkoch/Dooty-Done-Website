@@ -114,6 +114,42 @@ export default function AdminDashboard() {
   const router = useRouter()
 
   const [loading, setLoading] = useState(true)
+  const [adminTab, setAdminTab] = useState<"overview" | "add-customer" | "manage-customers">("overview")
+  const [manageSearch, setManageSearch] = useState("")
+  const [manageCustomerId, setManageCustomerId] = useState<number | null>(null)
+  const [manageEditMode, setManageEditMode] = useState(false)
+  const [manageServiceEditMode, setManageServiceEditMode] = useState(false)
+  const [manageServiceSaving, setManageServiceSaving] = useState(false)
+  const [manageServiceId, setManageServiceId] = useState("")
+  const [manageServicePrice, setManageServicePrice] = useState("")
+  const [manageServiceStartDate, setManageServiceStartDate] = useState("")
+  const [manageServiceDay, setManageServiceDay] = useState("")
+  const [manageServiceTime, setManageServiceTime] = useState("")
+  const [manageServiceSecondDay, setManageServiceSecondDay] = useState("")
+  const [manageServiceSecondTime, setManageServiceSecondTime] = useState("")
+  const [manageSaving, setManageSaving] = useState(false)
+  const [manageFirstName, setManageFirstName] = useState("")
+  const [manageLastName, setManageLastName] = useState("")
+  const [managePhone, setManagePhone] = useState("")
+  const [manageEmail, setManageEmail] = useState("")
+  const [manageAddress, setManageAddress] = useState("")
+  const [manageZip, setManageZip] = useState("")
+  const [manageDogs, setManageDogs] = useState("1")
+  const [manageNotes, setManageNotes] = useState("")
+  const [manageConsultationDate, setManageConsultationDate] = useState("")
+  const [manageConsultationTime, setManageConsultationTime] = useState("")
+  const [manageConsultationBusy, setManageConsultationBusy] = useState(false)
+  const [manualFirstName, setManualFirstName] = useState("")
+  const [manualLastName, setManualLastName] = useState("")
+  const [manualPhone, setManualPhone] = useState("")
+  const [manualEmail, setManualEmail] = useState("")
+  const [manualAddress, setManualAddress] = useState("")
+  const [manualZip, setManualZip] = useState("")
+  const [manualDogs, setManualDogs] = useState("1")
+  const [manualNotes, setManualNotes] = useState("")
+  const [manualConsultationDate, setManualConsultationDate] = useState("")
+  const [manualConsultationTime, setManualConsultationTime] = useState("")
+  const [manualCustomerBusy, setManualCustomerBusy] = useState(false)
   const [renderNow] = useState(() => Date.now())
   const [userEmail, setUserEmail] = useState("")
   const [customers, setCustomers] = useState<Customer[]>([])
@@ -401,6 +437,22 @@ export default function AdminDashboard() {
     }
   }
 
+  const getAgreedPriceLabel = (frequency: string | null) => {
+    switch (frequency) {
+      case "twice-weekly":
+        return "Agreed Weekly Price (two visits)"
+      case "biweekly":
+        return "Agreed Price (per visit, every other week)"
+      case "weekly":
+        return "Agreed Price (weekly visit)"
+      default:
+        return "Agreed Service Price"
+    }
+  }
+
+  const getChargePerVisit = (price: number, frequency: string | null) =>
+    frequency === "twice-weekly" ? price / 2 : price
+
   const upcomingAppointments = appointments.filter(
     (appointment) =>
       new Date(appointment.scheduled_at).getTime() >= renderNow
@@ -425,7 +477,7 @@ export default function AdminDashboard() {
   )
 
   const acceptedRecurringCustomers = customers.filter((customer) =>
-    acceptedRecurringCustomerIds.has(customer.id)
+    acceptedRecurringCustomerIds.has(customer.id) || customer.status === "consultation_completed"
   )
 
   const handleAddAvailability = async (
@@ -517,6 +569,13 @@ export default function AdminDashboard() {
     }
   }
 
+  const getRequestedFrequencyFromNotes = (notes: string | null) => {
+    const requestedFrequency = notes?.split(" | ")[0]?.trim() || ""
+    return ["weekly", "biweekly", "twice-weekly", "one-time"].includes(requestedFrequency)
+      ? requestedFrequency
+      : ""
+  }
+
   const handleCustomerSelection = (customerId: string) => {
     setQuoteCustomerId(customerId)
     setQuoteAppointmentId("")
@@ -534,7 +593,7 @@ export default function AdminDashboard() {
     if (latestAppointment) {
       setQuoteAppointmentId(String(latestAppointment.id))
 
-      const requestedService = latestAppointment.notes?.split(" | ")[0]?.trim() || ""
+      const requestedService = getRequestedFrequencyFromNotes(latestAppointment.notes)
       if (requestedService) {
         setQuoteFrequency(requestedService)
         const selectedCustomer = customers.find(
@@ -564,8 +623,7 @@ export default function AdminDashboard() {
       )
       setQuoteFrequency(
         existingQuote.service_frequency ||
-          latestAppointment?.notes?.split(" | ")[0]?.trim() ||
-          ""
+          getRequestedFrequencyFromNotes(latestAppointment?.notes || null)
       )
       setQuoteStatus(existingQuote.status || "pending")
       setQuoteNotes(existingQuote.notes || "")
@@ -591,8 +649,7 @@ export default function AdminDashboard() {
       )
       setQuoteFrequency(
         existingQuote.service_frequency ||
-          selectedAppointment?.notes?.split(" | ")[0]?.trim() ||
-          ""
+          getRequestedFrequencyFromNotes(selectedAppointment?.notes || null)
       )
       setQuoteStatus(existingQuote.status || "pending")
       setQuoteNotes(existingQuote.notes || "")
@@ -601,8 +658,7 @@ export default function AdminDashboard() {
       const selectedAppointment = appointments.find(
         (appointment) => appointment.id === Number(appointmentId)
       )
-      const requestedService =
-        selectedAppointment?.notes?.split(" | ")[0]?.trim() || ""
+      const requestedService = getRequestedFrequencyFromNotes(selectedAppointment?.notes || null)
       setQuoteFrequency(requestedService)
       const selectedCustomer = customers.find(
         (customer) => customer.id === selectedAppointment?.customer_id
@@ -735,14 +791,14 @@ export default function AdminDashboard() {
         )
     )
 
-    if (!acceptedQuote) {
+    if (!acceptedQuote && selectedCustomer?.status !== "consultation_completed") {
       setRecurringServiceId("")
       setRecurringPrice("")
       return
     }
 
     const matchingService = recurringServicesOnly.find(
-      (service) => service.frequency === acceptedQuote.service_frequency
+      (service) => service.frequency === acceptedQuote?.service_frequency
     )
 
     if (matchingService) {
@@ -752,15 +808,14 @@ export default function AdminDashboard() {
     }
 
     setRecurringPrice(
-      acceptedQuote.quoted_price !== null
+      acceptedQuote?.quoted_price !== null && acceptedQuote?.quoted_price !== undefined
         ? String(acceptedQuote.quoted_price)
         : ""
     )
 
-    // Start the recurring service on the accepted quote date when available.
-    // If the customer already has an active recurring service, that existing
-    // service's start date below will take precedence.
-    const acceptedQuoteDate = acceptedQuote.accepted_at
+    // For a consultation-completed prospect, the admin chooses the agreed
+    // service details here. Accepted quotes continue to prefill as before.
+    const acceptedQuoteDate = acceptedQuote?.accepted_at
       ? new Date(acceptedQuote.accepted_at)
       : new Date()
 
@@ -879,10 +934,14 @@ export default function AdminDashboard() {
           quote.service_frequency || ""
         )
     )
+    const hasActiveService = customerServices.some(
+      (service) => service.customer_id === selectedCustomer.id && service.status === "active"
+    )
+    const isManualCustomer = !acceptedQuote && hasActiveService
 
-    if (!acceptedQuote) {
+    if (!acceptedQuote && !isManualCustomer) {
       setErrorMessage(
-        "This customer must have an accepted recurring quote before sending the payment setup link."
+        "This customer must have an accepted recurring quote or an active manually registered recurring service before sending the payment setup link."
       )
       return
     }
@@ -913,10 +972,11 @@ export default function AdminDashboard() {
           "Content-Type": "application/json",
           Authorization: `Bearer ${session.access_token}`,
         },
-        body: JSON.stringify({
-          customerId: selectedCustomer.id,
-          quoteId: acceptedQuote.id,
-        }),
+        body: JSON.stringify(
+          isManualCustomer
+            ? { customerId: selectedCustomer.id, source: "manual" }
+            : { customerId: selectedCustomer.id, quoteId: acceptedQuote!.id }
+        ),
       })
 
       const result = await response.json().catch(() => null)
@@ -1002,9 +1062,9 @@ export default function AdminDashboard() {
         quote.service_frequency === selectedService.frequency
     )
 
-    if (!acceptedQuote) {
+    if (!acceptedQuote && selectedCustomer.status !== "consultation_completed") {
       setErrorMessage(
-        "This customer must have an accepted quote for the selected recurring service before setup."
+        "This customer must have a completed consultation or an accepted recurring quote before setup."
       )
       return
     }
@@ -1090,7 +1150,7 @@ export default function AdminDashboard() {
       .update({
         service_frequency: selectedService.frequency,
         recurring_price: price,
-        status: "active",
+        status: "recurring_service_scheduled",
         customer_since: recurringStartDate,
         free_cleanup_choice: recurringFreeCleanupChoice,
       })
@@ -1206,13 +1266,430 @@ export default function AdminDashboard() {
     setRecurringBusy(false)
 
     alert(
-      `${selectedCustomer.first_name} ${selectedCustomer.last_name} is now an active recurring customer.\n\n` +
+      `${selectedCustomer.first_name} ${selectedCustomer.last_name} now has recurring service scheduled.\n\n` +
         `${selectedService.name} is scheduled for ${dayNames[Number(activationDay)]} at ${formatServiceTime(activationTime)}` +
         (selectedService.frequency === "twice-weekly"
           ? ` and ${dayNames[Number(activationSecondDay)]} at ${formatServiceTime(activationSecondTime)}.`
           : ".") +
-        "\n\nNext step: send the customer their secure payment setup link."
+        "\n\nStatus updated to Recurring Service Scheduled. Next step: send the customer their secure payment setup link."
     )
+  }
+
+  const resetManualCustomerForm = () => {
+    setManualFirstName("")
+    setManualLastName("")
+    setManualPhone("")
+    setManualEmail("")
+    setManualAddress("")
+    setManualZip("")
+    setManualDogs("1")
+    setManualNotes("")
+    setManualConsultationDate("")
+    setManualConsultationTime("")
+  }
+
+  const handleAddManualCustomer = async (event: React.FormEvent<HTMLFormElement>) => {
+    event.preventDefault()
+    setErrorMessage("")
+
+    const dogs = Number(manualDogs)
+    const hasConsultationDate = Boolean(manualConsultationDate)
+    const hasConsultationTime = Boolean(manualConsultationTime)
+
+    if (
+      !manualFirstName.trim() ||
+      !manualLastName.trim() ||
+      !manualPhone.trim() ||
+      !manualEmail.trim() ||
+      !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(manualEmail.trim()) ||
+      !manualAddress.trim() ||
+      !/^\d{5}$/.test(manualZip) ||
+      !Number.isInteger(dogs) ||
+      dogs < 1
+    ) {
+      setErrorMessage("Please complete the required customer information and enter a valid email, ZIP code, and number of dogs.")
+      return
+    }
+
+    if (hasConsultationDate !== hasConsultationTime) {
+      setErrorMessage("Please enter both a consultation date and time, or leave both blank if the consultation has not been scheduled yet.")
+      return
+    }
+
+    if (hasConsultationDate) {
+      const scheduledAt = new Date(`${manualConsultationDate}T${manualConsultationTime}:00`)
+      if (!Number.isFinite(scheduledAt.getTime()) || scheduledAt.getTime() <= Date.now()) {
+        setErrorMessage("Please choose a future consultation date and time.")
+        return
+      }
+    }
+
+    setManualCustomerBusy(true)
+
+    try {
+      const { data: existingCustomer, error: duplicateError } = await supabase
+        .from("customers")
+        .select("id")
+        .or(`phone.eq.${manualPhone.trim()},email.eq.${manualEmail.trim()}`)
+        .limit(1)
+
+      if (duplicateError) {
+        throw new Error("We couldn't check for an existing customer. Please try again.")
+      }
+
+      if (existingCustomer?.length) {
+        throw new Error("A customer with that phone number or email already exists. Please check Manage Customers before adding them again.")
+      }
+
+      const { data: newCustomer, error: customerInsertError } = await supabase
+        .from("customers")
+        .insert({
+          first_name: manualFirstName.trim(),
+          last_name: manualLastName.trim(),
+          phone: manualPhone.trim(),
+          email: manualEmail.trim(),
+          address: manualAddress.trim(),
+          zip_code: manualZip,
+          number_of_dogs: dogs,
+          service_frequency: null,
+          recurring_price: null,
+          status: "pending_consultation",
+          notes: manualNotes.trim() || null,
+          customer_since: null,
+          free_cleanup_choice: null,
+        })
+        .select("id")
+        .single()
+
+      if (customerInsertError || !newCustomer) {
+        console.error("Prospective customer insert error:", customerInsertError)
+        throw new Error("We couldn't save the customer record. Please try again.")
+      }
+
+      let appointmentId: number | null = null
+      if (hasConsultationDate && hasConsultationTime) {
+        const scheduledAt = new Date(`${manualConsultationDate}T${manualConsultationTime}:00`).toISOString()
+        const { data: newAppointment, error: appointmentInsertError } = await supabase
+          .from("appointments")
+          .insert({
+            customer_id: newCustomer.id,
+            scheduled_at: scheduledAt,
+            appointment_type: "consultation",
+            status: "scheduled",
+            cleanup_completed: false,
+            free_cleanup_applied: false,
+            notes: manualNotes.trim() || null,
+          })
+          .select("id")
+          .single()
+
+        if (appointmentInsertError || !newAppointment) {
+          console.error("Manual consultation appointment insert error:", appointmentInsertError)
+          throw new Error("The customer record was saved, but the consultation could not be added to the calendar. Please refresh and add the consultation from the customer record.")
+        }
+
+        appointmentId = newAppointment.id
+      }
+
+      let confirmationEmailSent = false
+      if (appointmentId && manualEmail.trim()) {
+        try {
+          const response = await fetch("/api/send-notification", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              name: `${manualFirstName.trim()} ${manualLastName.trim()}`,
+              email: manualEmail.trim(),
+              phone: manualPhone.trim(),
+              address: manualAddress.trim(),
+              zipCode: manualZip,
+              dogs: String(dogs),
+              service: "To be discussed during your consultation",
+              consultationDate: manualConsultationDate,
+              consultationTime: manualConsultationTime,
+              notes: manualNotes.trim(),
+            }),
+          })
+          confirmationEmailSent = response.ok
+          if (!response.ok) {
+            const result = await response.json().catch(() => null)
+            console.error("Consultation confirmation email error:", result)
+          }
+        } catch (emailError) {
+          console.error("Consultation confirmation email request failed:", emailError)
+        }
+      }
+
+      const savedCustomerName = `${manualFirstName.trim()} ${manualLastName.trim()}`
+      const savedCustomerEmail = manualEmail.trim()
+      resetManualCustomerForm()
+      setAdminTab("overview")
+      await loadDashboard()
+
+      if (!appointmentId) {
+        alert(`${savedCustomerName} was saved as a prospective customer. No consultation is scheduled yet. You can add the date and time later.`)
+      } else if (confirmationEmailSent) {
+        alert(`${savedCustomerName} was saved and the consultation was added to your calendar. A confirmation email was sent to ${savedCustomerEmail}.`)
+      } else {
+        alert(`${savedCustomerName} was saved and the consultation was added to your calendar, but the confirmation email could not be sent. You can follow up with the customer directly.`)
+      }
+    } catch (error) {
+      console.error("Add prospective customer error:", error)
+      setErrorMessage(error instanceof Error ? error.message : "We couldn't add this customer. Please try again.")
+      await loadDashboard()
+    } finally {
+      setManualCustomerBusy(false)
+    }
+  }
+
+  const handleMarkConsultationCompleted = async (customer: Customer) => {
+    const consultation = appointments
+      .filter(appointment => appointment.customer_id === customer.id && appointment.appointment_type === "consultation" && ["scheduled", "completed"].includes(appointment.status))
+      .sort((a, b) => new Date(a.scheduled_at).getTime() - new Date(b.scheduled_at).getTime())[0]
+
+    if (!consultation) {
+      setErrorMessage("There is no consultation appointment on the schedule. Please confirm the consultation appointment is saved first.")
+      return
+    }
+
+    const alreadyCompleted = consultation.status === "completed"
+    const confirmed = window.confirm(alreadyCompleted
+      ? `The consultation appointment for ${customer.first_name} ${customer.last_name} is already marked completed. Update the customer status to Consultation Completed?`
+      : `Mark the consultation for ${customer.first_name} ${customer.last_name} as completed? They will then become eligible for recurring service setup.`)
+    if (!confirmed) return
+
+    setManageConsultationBusy(true)
+    setErrorMessage("")
+
+    if (!alreadyCompleted) {
+      const { error: appointmentUpdateError } = await supabase
+        .from("appointments")
+        .update({ status: "completed" })
+        .eq("id", consultation.id)
+
+      if (appointmentUpdateError) {
+        console.error("Mark consultation completed error:", appointmentUpdateError)
+        setErrorMessage("We couldn't mark the consultation completed. Please try again.")
+        setManageConsultationBusy(false)
+        return
+      }
+    }
+
+    const { error: customerUpdateError } = await supabase
+      .from("customers")
+      .update({ status: "consultation_completed" })
+      .eq("id", customer.id)
+
+    if (customerUpdateError) {
+      console.error("Update consultation-completed customer status error:", customerUpdateError)
+      setErrorMessage("The appointment is completed, but the customer status could not be updated. Please refresh and review the customer.")
+      setManageConsultationBusy(false)
+      await loadDashboard()
+      return
+    }
+
+    await loadDashboard()
+    setManageConsultationBusy(false)
+    alert("Consultation completed. The customer is now available in Recurring Customer Setup.")
+  }
+
+  const handleSaveConsultation = async (customer: Customer) => {
+    const hasDate = Boolean(manageConsultationDate)
+    const hasTime = Boolean(manageConsultationTime)
+
+    if (hasDate !== hasTime) {
+      setErrorMessage("Please enter both a consultation date and time, or clear both to mark the consultation as not scheduled.")
+      return
+    }
+
+    if (hasDate && hasTime) {
+      const scheduledAt = new Date(`${manageConsultationDate}T${manageConsultationTime}:00`)
+      if (!Number.isFinite(scheduledAt.getTime()) || scheduledAt.getTime() <= Date.now()) {
+        setErrorMessage("Please choose a future consultation date and time.")
+        return
+      }
+    }
+
+    setManageConsultationBusy(true)
+    setErrorMessage("")
+
+    const existingConsultation = appointments
+      .filter(appointment => appointment.customer_id === customer.id && appointment.appointment_type === "consultation" && appointment.status === "scheduled")
+      .sort((a, b) => new Date(a.scheduled_at).getTime() - new Date(b.scheduled_at).getTime())[0]
+
+    let appointmentId: number | null = existingConsultation?.id ?? null
+    let saveError: unknown = null
+
+    if (hasDate && hasTime) {
+      const scheduledAt = new Date(`${manageConsultationDate}T${manageConsultationTime}:00`).toISOString()
+      if (existingConsultation) {
+        const result = await supabase.from("appointments").update({
+          scheduled_at: scheduledAt,
+          appointment_type: "consultation",
+          status: "scheduled",
+        }).eq("id", existingConsultation.id)
+        saveError = result.error
+      } else {
+        const result = await supabase.from("appointments").insert({
+          customer_id: customer.id,
+          scheduled_at: scheduledAt,
+          appointment_type: "consultation",
+          status: "scheduled",
+          cleanup_completed: false,
+          free_cleanup_applied: false,
+          notes: customer.notes || null,
+        }).select("id").single()
+        saveError = result.error
+        appointmentId = result.data?.id ?? null
+      }
+    } else if (existingConsultation) {
+      const result = await supabase.from("appointments").update({ status: "cancelled" }).eq("id", existingConsultation.id)
+      saveError = result.error
+      appointmentId = null
+    }
+
+    if (saveError) {
+      console.error("Save customer consultation error:", saveError)
+      setErrorMessage("We couldn't save the consultation schedule. Please try again.")
+      setManageConsultationBusy(false)
+      return
+    }
+
+    await loadDashboard()
+    setManageConsultationBusy(false)
+
+    if (appointmentId && hasDate && hasTime && customer.email) {
+      try {
+        const response = await fetch("/api/send-notification", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            name: `${customer.first_name} ${customer.last_name}`,
+            email: customer.email,
+            phone: customer.phone,
+            address: customer.address,
+            zipCode: customer.zip_code,
+            dogs: String(customer.number_of_dogs ?? ""),
+            service: "To be discussed during your consultation",
+            consultationDate: manageConsultationDate,
+            consultationTime: manageConsultationTime,
+            notes: customer.notes || "",
+          }),
+        })
+        if (!response.ok) {
+          console.error("Consultation reschedule confirmation email failed:", await response.json().catch(() => null))
+          alert("The consultation schedule was saved, but the confirmation email could not be sent.")
+          return
+        }
+        alert("Consultation schedule saved and confirmation email sent.")
+      } catch (emailError) {
+        console.error("Consultation confirmation email request failed:", emailError)
+        alert("The consultation schedule was saved, but the confirmation email could not be sent.")
+      }
+    } else {
+      alert(hasDate ? "Consultation schedule saved." : "Consultation marked as not scheduled. The previous appointment was cancelled.")
+    }
+  }
+
+  const beginManageServiceEdit = (service: CustomerService, schedules: RecurringSchedule[]) => {
+    const serviceInfo = services.find(item => item.id === service.service_id)
+    const ordered = [...schedules].sort((a, b) => a.day_of_week - b.day_of_week)
+    setManageServiceId(String(service.service_id))
+    setManageServicePrice(String(service.agreed_price ?? ""))
+    setManageServiceStartDate(String(service.start_date || "").slice(0, 10))
+    setManageServiceDay(ordered[0] ? String(ordered[0].day_of_week) : "")
+    setManageServiceTime(ordered[0] ? ordered[0].service_time.slice(0, 5) : "")
+    setManageServiceSecondDay(ordered[1] ? String(ordered[1].day_of_week) : "")
+    setManageServiceSecondTime(ordered[1] ? ordered[1].service_time.slice(0, 5) : "")
+    setManageServiceEditMode(true)
+    setErrorMessage("")
+  }
+
+  const handleSaveManagedService = async (customer: Customer, service: CustomerService, schedules: RecurringSchedule[]) => {
+    const selectedService = services.find(item => item.id === Number(manageServiceId) && item.active)
+    const price = Number(manageServicePrice)
+    if (!selectedService || !Number.isFinite(price) || price < 0 || !manageServiceStartDate || manageServiceDay === "" || !manageServiceTime) {
+      setErrorMessage("Please enter a valid service, price, start date, first service day, and time.")
+      return
+    }
+    if (selectedService.frequency === "twice-weekly" && (manageServiceSecondDay === "" || !manageServiceSecondTime || manageServiceSecondDay === manageServiceDay)) {
+      setErrorMessage("Twice-weekly service requires two different service days and both times.")
+      return
+    }
+    const confirmed = window.confirm("Save these service changes? The agreed price is the weekly total for twice-weekly service, and the system will split it into two equal charges after completed visits. Any future jobs that have not started will be cancelled so the recurring job generator can create visits using the updated schedule. Completed and in-progress jobs will be kept.")
+    if (!confirmed) return
+
+    setManageServiceSaving(true)
+    setErrorMessage("")
+    const { error: serviceUpdateError } = await supabase.from("customer_services").update({
+      service_id: selectedService.id,
+      agreed_price: price,
+      start_date: manageServiceStartDate,
+    }).eq("id", service.id)
+    if (serviceUpdateError) {
+      console.error("Update managed customer service error:", serviceUpdateError)
+      setErrorMessage("We couldn't update the recurring service. No schedule changes were made.")
+      setManageServiceSaving(false)
+      return
+    }
+
+    const { error: customerUpdateError } = await supabase.from("customers").update({
+      service_frequency: selectedService.frequency,
+      recurring_price: price,
+    }).eq("id", customer.id)
+    if (customerUpdateError) {
+      console.error("Update customer service summary error:", customerUpdateError)
+      setErrorMessage("The service was updated, but the customer summary could not be updated. Please refresh and review the record.")
+      setManageServiceSaving(false)
+      await loadDashboard()
+      return
+    }
+
+    const schedulePayloads = [
+      { day_of_week: Number(manageServiceDay), service_time: manageServiceTime, active: true },
+      ...(selectedService.frequency === "twice-weekly" ? [{ day_of_week: Number(manageServiceSecondDay), service_time: manageServiceSecondTime, active: true }] : []),
+    ]
+    const orderedSchedules = [...schedules].sort((a, b) => a.day_of_week - b.day_of_week)
+    let scheduleError: unknown = null
+    for (let index = 0; index < schedulePayloads.length; index += 1) {
+      const existing = orderedSchedules[index]
+      const payload = schedulePayloads[index]
+      if (existing) {
+        const result = await supabase.from("recurring_schedules").update(payload).eq("id", existing.id)
+        if (result.error) { scheduleError = result.error; break }
+      } else {
+        const result = await supabase.from("recurring_schedules").insert({ customer_service_id: service.id, ...payload })
+        if (result.error) { scheduleError = result.error; break }
+      }
+    }
+    if (!scheduleError && orderedSchedules.length > schedulePayloads.length) {
+      const extraIds = orderedSchedules.slice(schedulePayloads.length).map(item => item.id)
+      const result = await supabase.from("recurring_schedules").update({ active: false }).in("id", extraIds)
+      if (result.error) scheduleError = result.error
+    }
+    if (scheduleError) {
+      console.error("Update managed recurring schedules error:", scheduleError)
+      setErrorMessage("The service details were saved, but the schedule could not be fully updated. Please review the schedule before relying on future visits.")
+      setManageServiceSaving(false)
+      await loadDashboard()
+      return
+    }
+
+    const { error: futureJobsError } = await supabase.from("jobs").update({ status: "cancelled" })
+      .eq("customer_service_id", service.id)
+      .gte("scheduled_for", new Date().toISOString())
+      .in("status", ["scheduled"])
+    if (futureJobsError) {
+      console.error("Cancel outdated future jobs after service edit error:", futureJobsError)
+      setErrorMessage("Service and schedule were updated, but some future scheduled jobs could not be cancelled. Please review the calendar.")
+      setManageServiceSaving(false)
+      await loadDashboard()
+      return
+    }
+
+    setManageServiceEditMode(false)
+    setManageServiceSaving(false)
+    await loadDashboard()
   }
 
   const handleStopService = async (customerService: CustomerService) => {
@@ -2086,24 +2563,65 @@ export default function AdminDashboard() {
     setCompletionCleanupAppointment(null)
     setConsultationCleanupChoice("")
 
+    // Completing a consultation must also advance the prospective customer's
+    // lifecycle status. Use the customer's pending-consultation status as a
+    // second signal because older/manual calendar entries may not have the
+    // appointment_type value set consistently. Ordinary recurring cleanups
+    // are not changed because their customers are not pending consultation.
+    let customerStatusUpdateFailed = false
+    const linkedCustomer = customers.find(
+      (customer) => customer.id === appointment.customer_id
+    )
+    const isProspectiveConsultation =
+      appointment.appointment_type === "consultation" ||
+      linkedCustomer?.status === "pending_consultation"
+
+    if (isProspectiveConsultation) {
+      const { error: customerStatusError } = await supabase
+        .from("customers")
+        .update({ status: "consultation_completed" })
+        .eq("id", appointment.customer_id)
+
+      if (customerStatusError) {
+        console.error("Update customer after consultation completion error:", customerStatusError)
+        customerStatusUpdateFailed = true
+      } else {
+        // Refresh customer records so Manage Customers immediately reflects
+        // Consultation Completed after the appointment is finished.
+        await loadDashboard()
+      }
+    }
+
     const notificationSent = await sendCustomerConsultationNotification(
       appointment.id,
       "completed"
     )
 
+    if (customerStatusUpdateFailed) {
+      finishConsultationAction(
+        appointment.id,
+        notificationSent
+          ? "Consultation completed and customer email sent, but the customer status could not be updated. Please refresh and review."
+          : "Consultation completed, but the customer status update and follow-up email both need attention."
+      )
+      return
+    }
+
     if (!notificationSent) {
       finishConsultationAction(
         appointment.id,
-        "Consultation marked complete, but the customer follow-up email could not be sent."
+        "Consultation marked complete and customer status updated, but the customer follow-up email could not be sent."
       )
       return
     }
 
     finishConsultationAction(
       appointment.id,
-      cleanupCompleted
-        ? "✓ Consultation complete — yard cleanup recorded and customer follow-up email sent."
-        : "✓ Consultation complete — no yard cleanup recorded and customer follow-up email sent."
+      appointment.appointment_type === "consultation"
+        ? "✓ Consultation complete — customer status updated to Consultation Completed and follow-up email sent."
+        : cleanupCompleted
+          ? "✓ Consultation complete — yard cleanup recorded and customer follow-up email sent."
+          : "✓ Consultation complete — no yard cleanup recorded and customer follow-up email sent."
     )
   }
 
@@ -2670,6 +3188,12 @@ export default function AdminDashboard() {
           </button>
         </div>
 
+        <div className="mb-8 flex flex-wrap gap-3 rounded-2xl border border-[#0A1821]/10 bg-white p-2 shadow-sm">
+          <button type="button" onClick={() => { setAdminTab("overview"); setErrorMessage("") }} className={`rounded-xl px-5 py-3 text-sm font-black transition ${adminTab === "overview" ? "bg-[#678739] text-white" : "text-[#0A1821]/65 hover:bg-[#F1F5EA]"}`}>Dashboard &amp; Quote Management</button>
+          <button type="button" onClick={() => { setAdminTab("add-customer"); setErrorMessage("") }} className={`rounded-xl px-5 py-3 text-sm font-black transition ${adminTab === "add-customer" ? "bg-[#678739] text-white" : "text-[#0A1821]/65 hover:bg-[#F1F5EA]"}`}>+ Add New Customer</button>
+          <button type="button" onClick={() => { setAdminTab("manage-customers"); setManageCustomerId(null); setManageEditMode(false); setErrorMessage("") }} className={`rounded-xl px-5 py-3 text-sm font-black transition ${adminTab === "manage-customers" ? "bg-[#678739] text-white" : "text-[#0A1821]/65 hover:bg-[#F1F5EA]"}`}>Manage Customers</button>
+        </div>
+
         {errorMessage && (
           <div className="mb-8 rounded-2xl border border-red-200 bg-red-50 px-5 py-4 text-sm font-semibold text-red-700">
             {errorMessage}
@@ -2684,6 +3208,8 @@ export default function AdminDashboard() {
           </div>
         ) : (
           <>
+            {adminTab === "overview" ? (
+            <>
             <div className="grid gap-5 sm:grid-cols-2 lg:grid-cols-4">
               <div className="rounded-3xl border border-[#0A1821]/10 bg-white p-6 shadow-sm">
                 <p className="text-sm font-extrabold uppercase tracking-wide text-[#0A1821]/45">
@@ -3765,8 +4291,8 @@ export default function AdminDashboard() {
                   >
                     <option value="" disabled>
                       {acceptedRecurringCustomers.length > 0
-                        ? "Select customer with accepted recurring quote"
-                        : "No accepted recurring quotes yet"}
+                        ? "Select consultation-completed customer or accepted quote"
+                        : "No eligible customers yet"}
                     </option>
 
                     {acceptedRecurringCustomers.map((customer) => (
@@ -3778,8 +4304,7 @@ export default function AdminDashboard() {
 
                   {acceptedRecurringCustomers.length === 0 && (
                     <p className="mt-2 text-xs font-semibold text-[#0A1821]/50">
-                      A recurring customer will appear here after their
-                      quote is marked accepted above.
+                      Customers appear here after their consultation is marked completed, or after a recurring quote is accepted.
                     </p>
                   )}
                 </div>
@@ -3824,7 +4349,7 @@ export default function AdminDashboard() {
                       htmlFor="recurring-price"
                       className="mb-2 block text-sm font-extrabold"
                     >
-                      Agreed Price Per Visit
+                      {getAgreedPriceLabel(recurringServicesOnly.find(service => service.id === Number(recurringServiceId))?.frequency || quoteFrequency)}
                     </label>
 
                     <input
@@ -4451,10 +4976,96 @@ export default function AdminDashboard() {
                 )}
               </div>
             </section>
+            </>
+            ) : adminTab === "add-customer" ? (
+              <section className="rounded-3xl border border-[#0A1821]/10 bg-white p-6 shadow-sm sm:p-8">
+                <p className="font-extrabold uppercase tracking-[0.15em] text-[#678739]">Prospective Customer</p>
+                <h2 className="mt-2 text-3xl font-black">Add New Customer</h2>
+                <p className="mt-2 max-w-3xl text-sm leading-6 text-[#0A1821]/60">
+                  Save their information before the consultation. This does not activate recurring service, create recurring jobs, or send a payment setup link. If a consultation is scheduled, it will be added to your appointment calendar.
+                </p>
+                <form onSubmit={handleAddManualCustomer} className="mt-8 space-y-8">
+                  <div>
+                    <h3 className="text-lg font-black">Customer Information</h3>
+                    <div className="mt-4 grid gap-4 sm:grid-cols-2">
+                      <label className="text-sm font-bold">First Name *<input required value={manualFirstName} onChange={e => setManualFirstName(e.target.value)} className="mt-2 w-full rounded-xl border border-[#0A1821]/15 px-4 py-3" /></label>
+                      <label className="text-sm font-bold">Last Name *<input required value={manualLastName} onChange={e => setManualLastName(e.target.value)} className="mt-2 w-full rounded-xl border border-[#0A1821]/15 px-4 py-3" /></label>
+                      <label className="text-sm font-bold">Phone Number *<input required type="tel" value={manualPhone} onChange={e => setManualPhone(e.target.value)} className="mt-2 w-full rounded-xl border border-[#0A1821]/15 px-4 py-3" /></label>
+                      <label className="text-sm font-bold">Email Address *<input required type="email" value={manualEmail} onChange={e => setManualEmail(e.target.value)} className="mt-2 w-full rounded-xl border border-[#0A1821]/15 px-4 py-3" /></label>
+                      <label className="text-sm font-bold sm:col-span-2">Service Address *<input required value={manualAddress} onChange={e => setManualAddress(e.target.value)} className="mt-2 w-full rounded-xl border border-[#0A1821]/15 px-4 py-3" /></label>
+                      <label className="text-sm font-bold">ZIP Code *<input required inputMode="numeric" maxLength={5} pattern="[0-9]{5}" value={manualZip} onChange={e => setManualZip(e.target.value.replace(/\D/g, "").slice(0, 5))} className="mt-2 w-full rounded-xl border border-[#0A1821]/15 px-4 py-3" /></label>
+                      <label className="text-sm font-bold">Number of Dogs *<input required type="number" min="1" step="1" value={manualDogs} onChange={e => setManualDogs(e.target.value)} className="mt-2 w-full rounded-xl border border-[#0A1821]/15 px-4 py-3" /></label>
+                      <label className="text-sm font-bold sm:col-span-2">Customer / Yard Notes<textarea value={manualNotes} onChange={e => setManualNotes(e.target.value)} rows={3} className="mt-2 w-full rounded-xl border border-[#0A1821]/15 px-4 py-3" placeholder="Gate code, yard access, dog names, special instructions, or follow-up notes..." /></label>
+                    </div>
+                  </div>
+                  <div className="border-t border-[#0A1821]/10 pt-7">
+                    <h3 className="text-lg font-black">Consultation Scheduling</h3>
+                    <p className="mt-2 text-sm leading-6 text-[#0A1821]/60">
+                      If the customer has already chosen a consultation time, enter it below. If they have not picked a time yet, leave both fields blank. You can schedule it later.
+                    </p>
+                    <div className="mt-4 grid gap-4 sm:grid-cols-2">
+                      <label className="text-sm font-bold">Consultation Date (optional)<input type="date" min={new Date().toISOString().slice(0, 10)} value={manualConsultationDate} onChange={e => setManualConsultationDate(e.target.value)} className="mt-2 w-full rounded-xl border border-[#0A1821]/15 px-4 py-3" /></label>
+                      <label className="text-sm font-bold">Consultation Time (optional)<input type="time" value={manualConsultationTime} onChange={e => setManualConsultationTime(e.target.value)} className="mt-2 w-full rounded-xl border border-[#0A1821]/15 px-4 py-3" /></label>
+                    </div>
+                    <p className="mt-3 rounded-xl bg-[#F1F5EA] p-4 text-sm font-semibold leading-6 text-[#536f2e]">
+                      A confirmation email is sent when both a consultation date and time are entered. If either is missing, the customer is saved without an appointment or email.
+                    </p>
+                  </div>
+                  <div className="flex flex-wrap items-center justify-end gap-3 border-t border-[#0A1821]/10 pt-6">
+                    <button type="button" onClick={resetManualCustomerForm} disabled={manualCustomerBusy} className="rounded-full border border-[#0A1821]/15 px-5 py-3 text-sm font-black disabled:opacity-50">Clear Form</button>
+                    <button type="submit" disabled={manualCustomerBusy} className="rounded-full bg-[#678739] px-6 py-3 text-sm font-black text-white shadow-md transition hover:bg-[#536f2e] disabled:cursor-not-allowed disabled:opacity-60">{manualCustomerBusy ? "Saving Customer..." : "Save Prospective Customer"}</button>
+                  </div>
+                </form>
+              </section>
+            ) : (
+              <section className="space-y-6">
+                <div className="rounded-3xl border border-[#0A1821]/10 bg-white p-6 shadow-sm sm:p-8">
+                  <p className="font-extrabold uppercase tracking-[0.15em] text-[#678739]">Customer Directory</p>
+                  <h2 className="mt-2 text-3xl font-black">Manage Customers</h2>
+                  <p className="mt-2 text-sm text-[#0A1821]/60">Search your customer records, open a profile, review service and payment history, and update contact details.</p>
+                  <input value={manageSearch} onChange={e => setManageSearch(e.target.value)} placeholder="Search by customer name, phone, email, or ZIP..." className="mt-6 w-full rounded-xl border border-[#0A1821]/15 px-4 py-3" />
+                  <div className="mt-5 grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+                    {customers.filter(c => `${c.first_name} ${c.last_name} ${c.phone} ${c.email || ""} ${c.zip_code}`.toLowerCase().includes(manageSearch.toLowerCase())).map(customer => (
+                      <button key={customer.id} type="button" onClick={() => { setManageCustomerId(customer.id); setManageEditMode(false); setManageFirstName(customer.first_name || ""); setManageLastName(customer.last_name || ""); setManagePhone(customer.phone || ""); setManageEmail(customer.email || ""); setManageAddress(customer.address || ""); setManageZip(customer.zip_code || ""); setManageDogs(String(customer.number_of_dogs ?? 1)); setManageNotes(customer.notes || ""); const consultation = appointments.filter(a => a.customer_id === customer.id && a.appointment_type === "consultation" && ["scheduled", "completed"].includes(a.status)).sort((a,b) => { if (a.status === "completed" && b.status !== "completed") return -1; if (b.status === "completed" && a.status !== "completed") return 1; return new Date(a.scheduled_at).getTime() - new Date(b.scheduled_at).getTime(); })[0]; if (consultation) { const d = new Date(consultation.scheduled_at); const local = new Date(d.getTime() - d.getTimezoneOffset() * 60000); const value = local.toISOString(); setManageConsultationDate(value.slice(0,10)); setManageConsultationTime(value.slice(11,16)); } else { setManageConsultationDate(""); setManageConsultationTime(""); } }} className={`rounded-2xl border p-4 text-left transition hover:border-[#678739] hover:bg-[#F8FAF5] ${manageCustomerId === customer.id ? "border-[#678739] bg-[#F1F5EA]" : "border-[#0A1821]/10 bg-white"}`}>
+                        <div className="flex items-start justify-between gap-2"><span className="font-black">{customer.first_name} {customer.last_name}</span><span className="rounded-full bg-[#F1F5EA] px-2 py-1 text-[10px] font-black uppercase">{customer.status}</span></div>
+                        <p className="mt-2 text-sm text-[#0A1821]/65">{customer.phone}</p><p className="text-sm text-[#0A1821]/55">{customer.email || "No email"}</p><p className="mt-2 text-xs text-[#0A1821]/50">{customer.address} · {customer.zip_code}</p>
+                      </button>
+                    ))}
+                  </div>
+                  {customers.length === 0 && <p className="py-8 text-center text-sm text-[#0A1821]/55">No customer records yet.</p>}
+                </div>
+                {manageCustomerId !== null && (() => {
+                  const customer = customers.find(c => c.id === manageCustomerId)
+                  if (!customer) return null
+                  const service = customerServices.find(cs => cs.customer_id === customer.id && cs.status === "active") || customerServices.find(cs => cs.customer_id === customer.id)
+                  const serviceInfo = service ? services.find(s => s.id === service.service_id) : null
+                  const schedules = service ? recurringSchedules.filter(r => r.customer_service_id === service.id && r.active).sort((a,b) => a.day_of_week-b.day_of_week) : []
+                  const customerJobs = service ? jobs.filter(j => j.customer_service_id === service.id).sort((a,b) => new Date(b.scheduled_for).getTime()-new Date(a.scheduled_for).getTime()) : []
+                  const customerPayments = payments.filter(p => p.customer_id === customer.id || (service && p.customer_service_id === service.id)).sort((a,b) => new Date(b.created_at || b.paid_at || 0).getTime()-new Date(a.created_at || a.paid_at || 0).getTime())
+                  const consultationAppointment = appointments.filter(a => a.customer_id === customer.id && a.appointment_type === "consultation" && ["scheduled", "completed"].includes(a.status)).sort((a,b) => { if (a.status === "completed" && b.status !== "completed") return -1; if (b.status === "completed" && a.status !== "completed") return 1; return new Date(a.scheduled_at).getTime() - new Date(b.scheduled_at).getTime(); })[0]
+                  const consultationCompleted = consultationAppointment?.status === "completed" || ["consultation_completed", "recurring_service_scheduled"].includes(customer.status)
+                  const days = ["Sunday","Monday","Tuesday","Wednesday","Thursday","Friday","Saturday"]
+                  return <div className="rounded-3xl border border-[#0A1821]/10 bg-white p-6 shadow-sm sm:p-8">
+                    <div className="flex flex-wrap items-start justify-between gap-4"><div><p className="text-xs font-extrabold uppercase tracking-[0.15em] text-[#678739]">Customer Profile</p><h3 className="mt-2 text-2xl font-black">{customer.first_name} {customer.last_name}</h3><p className="mt-1 text-sm text-[#0A1821]/55">Customer #{customer.id} · {customer.status}</p></div><div className="flex gap-2"><button type="button" onClick={() => setManageEditMode(v => !v)} className="rounded-full border border-[#0A1821]/15 px-4 py-2 text-sm font-black">{manageEditMode ? "Cancel Edit" : "Edit Details"}</button>{service?.status === "active" && <button type="button" disabled={recurringBusy} onClick={() => handleStopService(service)} className="rounded-full bg-red-50 px-4 py-2 text-sm font-black text-red-700 disabled:opacity-50">Cancel Service</button>}</div></div>
+                    <div className="mt-6 rounded-2xl border border-[#678739]/25 bg-[#F7F9F4] p-5">
+                      <div className="flex flex-wrap items-center justify-between gap-2"><div><h4 className="font-black">Consultation Appointment</h4><p className="mt-1 text-xs text-[#0A1821]/55">{consultationCompleted ? "This consultation has been completed. The appointment is kept here for reference." : "Schedule it now, change the time later, or leave it unscheduled while you follow up."}</p></div><span className="rounded-full bg-white px-3 py-1 text-[10px] font-black uppercase text-[#536f2e]">{consultationCompleted ? "Consultation Completed" : manageConsultationDate && manageConsultationTime ? "Scheduled" : "Awaiting Schedule"}</span></div>
+                      {consultationCompleted ? <div className="mt-4 rounded-xl bg-white p-4"><p className="text-xs font-extrabold uppercase text-[#0A1821]/45">Completed Consultation Date & Time</p><p className="mt-1 text-sm font-bold">{consultationAppointment ? new Date(consultationAppointment.scheduled_at).toLocaleString("en-US", { dateStyle: "long", timeStyle: "short" }) : manageConsultationDate && manageConsultationTime ? new Date(`${manageConsultationDate}T${manageConsultationTime}`).toLocaleString("en-US", { dateStyle: "long", timeStyle: "short" }) : "Completed — appointment details unavailable"}</p></div> : <><div className="mt-4 grid gap-3 sm:grid-cols-2"><label className="text-sm font-bold">Consultation Date<input type="date" min={new Date().toISOString().slice(0,10)} value={manageConsultationDate} onChange={e=>setManageConsultationDate(e.target.value)} className="mt-1 w-full rounded-xl border border-[#0A1821]/15 bg-white px-3 py-2" /></label><label className="text-sm font-bold">Consultation Time<input type="time" value={manageConsultationTime} onChange={e=>setManageConsultationTime(e.target.value)} className="mt-1 w-full rounded-xl border border-[#0A1821]/15 bg-white px-3 py-2" /></label></div><div className="mt-3 flex flex-wrap justify-end gap-2"><button type="button" onClick={()=>{setManageConsultationDate("");setManageConsultationTime("")}} className="rounded-full border border-[#0A1821]/15 bg-white px-4 py-2 text-xs font-black">Clear Date & Time</button><button type="button" disabled={manageConsultationBusy} onClick={()=>void handleSaveConsultation(customer)} className="rounded-full bg-[#678739] px-4 py-2 text-xs font-black text-white disabled:opacity-50">{manageConsultationBusy ? "Saving..." : "Save Consultation"}</button></div></>}
+                    </div>
+                    {manageEditMode ? <form className="mt-6 grid gap-4 sm:grid-cols-2" onSubmit={async e => { e.preventDefault(); setManageSaving(true); setErrorMessage(""); const { error } = await supabase.from("customers").update({ first_name: manageFirstName.trim(), last_name: manageLastName.trim(), phone: managePhone.trim(), email: manageEmail.trim() || null, address: manageAddress.trim(), zip_code: manageZip.trim(), number_of_dogs: Number(manageDogs), notes: manageNotes.trim() || null }).eq("id", customer.id); if (error) { console.error("Update customer profile error:", error); setErrorMessage("We couldn't save the customer details. Please try again."); } else { setManageEditMode(false); await loadDashboard(); } setManageSaving(false); }}>
+                      <label className="text-sm font-bold">First Name<input required value={manageFirstName} onChange={e=>setManageFirstName(e.target.value)} className="mt-2 w-full rounded-xl border px-4 py-3" /></label><label className="text-sm font-bold">Last Name<input required value={manageLastName} onChange={e=>setManageLastName(e.target.value)} className="mt-2 w-full rounded-xl border px-4 py-3" /></label><label className="text-sm font-bold">Phone<input required value={managePhone} onChange={e=>setManagePhone(e.target.value)} className="mt-2 w-full rounded-xl border px-4 py-3" /></label><label className="text-sm font-bold">Email<input type="email" value={manageEmail} onChange={e=>setManageEmail(e.target.value)} className="mt-2 w-full rounded-xl border px-4 py-3" /></label><label className="text-sm font-bold sm:col-span-2">Address<input required value={manageAddress} onChange={e=>setManageAddress(e.target.value)} className="mt-2 w-full rounded-xl border px-4 py-3" /></label><label className="text-sm font-bold">ZIP Code<input required maxLength={5} value={manageZip} onChange={e=>setManageZip(e.target.value.replace(/\D/g, "").slice(0,5))} className="mt-2 w-full rounded-xl border px-4 py-3" /></label><label className="text-sm font-bold">Number of Dogs<input required type="number" min="1" value={manageDogs} onChange={e=>setManageDogs(e.target.value)} className="mt-2 w-full rounded-xl border px-4 py-3" /></label><label className="text-sm font-bold sm:col-span-2">Notes<textarea rows={3} value={manageNotes} onChange={e=>setManageNotes(e.target.value)} className="mt-2 w-full rounded-xl border px-4 py-3" /></label><div className="flex justify-end gap-3 sm:col-span-2"><button type="button" onClick={()=>setManageEditMode(false)} className="rounded-full border px-5 py-3 text-sm font-black">Discard</button><button disabled={manageSaving} className="rounded-full bg-[#678739] px-5 py-3 text-sm font-black text-white">{manageSaving ? "Saving..." : "Save Customer Details"}</button></div>
+                    </form> : <div className="mt-6 grid gap-4 sm:grid-cols-2 lg:grid-cols-3">{[["Phone",customer.phone],["Email",customer.email || "—"],["Address",customer.address],["ZIP",customer.zip_code],["Dogs",String(customer.number_of_dogs ?? "—")],["Notes",customer.notes || "—"]].map(([label,value])=><div key={label} className="rounded-2xl bg-[#F7F9F4] p-4"><p className="text-xs font-extrabold uppercase text-[#0A1821]/45">{label}</p><p className="mt-1 break-words text-sm font-bold">{value}</p></div>)}</div>}
+                    {customer.status === "pending_consultation" && appointments.some(a => a.customer_id === customer.id && a.appointment_type === "consultation" && ["scheduled", "completed"].includes(a.status)) && <div className="mt-4 rounded-2xl border border-[#678739]/25 bg-[#F7F9F4] p-4"><div className="flex flex-wrap items-center justify-between gap-3"><div><p className="font-black">Consultation Pending</p><p className="mt-1 text-xs text-[#0A1821]/60">After the consultation is finished, mark it completed to unlock recurring service setup.</p></div><button type="button" disabled={manageConsultationBusy} onClick={() => void handleMarkConsultationCompleted(customer)} className="rounded-full bg-[#678739] px-4 py-2 text-xs font-black text-white disabled:opacity-50">{manageConsultationBusy ? "Saving..." : "Mark Consultation Completed"}</button></div></div>}
+                    {customer.status === "consultation_completed" && <div className="mt-4 rounded-2xl border border-[#678739]/25 bg-[#F7F9F4] p-4"><p className="font-black">Consultation Completed</p><p className="mt-1 text-xs text-[#0A1821]/60">This customer is ready for agreed pricing and recurring service scheduling.</p></div>}
+                    {customer.status === "recurring_service_scheduled" && <div className="mt-4 rounded-2xl border border-[#678739]/25 bg-[#F7F9F4] p-4"><p className="font-black">Recurring Service Scheduled</p><p className="mt-1 text-xs text-[#0A1821]/60">Recurring days and times are saved. The next step is sending the secure payment setup link.</p></div>}
+                    <div className="mt-8 grid gap-5 lg:grid-cols-2"><div className="rounded-2xl border border-[#0A1821]/10 p-5"><div className="flex flex-wrap items-center justify-between gap-3"><h4 className="font-black">Current Service</h4>{service?.status === "active" && !manageServiceEditMode && <button type="button" onClick={() => beginManageServiceEdit(service, schedules)} className="rounded-full border border-[#678739]/40 px-4 py-2 text-xs font-black text-[#536f2e] hover:bg-[#F1F5EA]">Edit Service</button>}</div>{service ? manageServiceEditMode ? <form className="mt-4 grid gap-3" onSubmit={e=>{e.preventDefault(); void handleSaveManagedService(customer, service, schedules)}}><label className="text-sm font-bold">Service Frequency<select required value={manageServiceId} onChange={e=>{setManageServiceId(e.target.value);setManageServiceSecondDay("");setManageServiceSecondTime("")}} className="mt-1 w-full rounded-xl border px-3 py-2">{services.filter(item=>item.active && ["weekly","biweekly","twice-weekly"].includes(item.frequency)).map(item=><option key={item.id} value={item.id}>{item.name}</option>)}</select></label><label className="text-sm font-bold">{getAgreedPriceLabel(services.find(item => item.id === Number(manageServiceId))?.frequency || serviceInfo?.frequency || null)} ($)<input required type="number" min="0" step="0.01" value={manageServicePrice} onChange={e=>setManageServicePrice(e.target.value)} className="mt-1 w-full rounded-xl border px-3 py-2" /></label><label className="text-sm font-bold">Start Date<input required type="date" value={manageServiceStartDate} onChange={e=>setManageServiceStartDate(e.target.value)} className="mt-1 w-full rounded-xl border px-3 py-2" /></label><label className="text-sm font-bold">First Service Day<select required value={manageServiceDay} onChange={e=>setManageServiceDay(e.target.value)} className="mt-1 w-full rounded-xl border px-3 py-2"><option value="">Choose day</option>{days.map((day,index)=><option key={day} value={index}>{day}</option>)}</select></label><label className="text-sm font-bold">First Service Time<input required type="time" value={manageServiceTime} onChange={e=>setManageServiceTime(e.target.value)} className="mt-1 w-full rounded-xl border px-3 py-2" /></label>{services.find(item=>item.id===Number(manageServiceId))?.frequency === "twice-weekly" && <><label className="text-sm font-bold">Second Service Day<select required value={manageServiceSecondDay} onChange={e=>setManageServiceSecondDay(e.target.value)} className="mt-1 w-full rounded-xl border px-3 py-2"><option value="">Choose a different day</option>{days.map((day,index)=><option key={day} value={index} disabled={String(index)===manageServiceDay}>{day}</option>)}</select></label><label className="text-sm font-bold">Second Service Time<input required type="time" value={manageServiceSecondTime} onChange={e=>setManageServiceSecondTime(e.target.value)} className="mt-1 w-full rounded-xl border px-3 py-2" /></label></>}<p className="text-xs text-[#0A1821]/55">Saving cancels future jobs that have not started. The recurring job generator will recreate them using the updated schedule. Completed and in-progress jobs are preserved.</p><div className="flex flex-wrap justify-end gap-2"><button type="button" onClick={()=>setManageServiceEditMode(false)} disabled={manageServiceSaving} className="rounded-full border px-4 py-2 text-sm font-black">Discard</button><button type="submit" disabled={manageServiceSaving} className="rounded-full bg-[#678739] px-4 py-2 text-sm font-black text-white disabled:opacity-50">{manageServiceSaving ? "Saving..." : "Save Service"}</button></div></form> : <><p className="mt-3 font-bold">{serviceInfo?.name || "Recurring service"}</p><p className="mt-1 text-sm text-[#0A1821]/65">Agreed price: ${Number(service.agreed_price).toFixed(2)}{serviceInfo?.frequency === "twice-weekly" ? " per week" : serviceInfo?.frequency === "biweekly" ? " per visit (every other week)" : " per weekly visit"}</p>{serviceInfo?.frequency === "twice-weekly" && <p className="text-sm font-semibold text-[#536f2e]">Charge after each completed visit: ${getChargePerVisit(Number(service.agreed_price), serviceInfo.frequency).toFixed(2)}</p>}<p className="text-sm text-[#0A1821]/65">Start date: {service.start_date}</p><p className="text-sm text-[#0A1821]/65">Status: {service.status}</p><div className="mt-3 space-y-1">{schedules.length ? schedules.map(s=><p key={s.id} className="text-sm font-semibold">{days[s.day_of_week]} at {s.service_time.slice(0,5)}</p>) : <p className="text-sm text-[#0A1821]/50">No active schedule saved.</p>}</div></> : <p className="mt-3 text-sm text-[#0A1821]/55">No recurring service on record.</p>}</div><div className="rounded-2xl border border-[#0A1821]/10 p-5"><h4 className="font-black">Payment History</h4>{customerPayments.length ? <div className="mt-3 space-y-3">{customerPayments.slice(0,10).map(p=><div key={p.id} className="rounded-xl bg-[#F7F9F4] p-3"><div className="flex justify-between gap-2"><span className="text-sm font-black">${Number(p.amount).toFixed(2)}</span><span className="text-xs font-bold uppercase">{p.status || "unknown"}</span></div><p className="mt-1 text-xs text-[#0A1821]/55">{p.paid_at || p.created_at || "Date unavailable"} · {(p.payment_method || "Method unavailable").replaceAll("_"," ")}</p>{p.receipt_url && <a href={p.receipt_url} target="_blank" rel="noreferrer" className="mt-1 inline-block text-xs font-bold text-[#678739] underline">View receipt</a>}</div>)}</div> : <p className="mt-3 text-sm text-[#0A1821]/55">No payment records found.</p>}</div></div>
+                    <div className="mt-5 rounded-2xl border border-[#0A1821]/10 p-5"><h4 className="font-black">Service History & Upcoming Jobs</h4>{customerJobs.length ? <div className="mt-3 space-y-2">{customerJobs.slice(0,15).map(j=><div key={j.id} className="flex flex-wrap justify-between gap-2 rounded-xl bg-[#F7F9F4] p-3"><span className="text-sm font-semibold">{formatDateTime(j.scheduled_for)}</span><span className="text-xs font-black uppercase">{j.status.replaceAll("_"," ")}</span></div>)}</div> : <p className="mt-3 text-sm text-[#0A1821]/55">No jobs found for this service.</p>}</div>
+                  </div>
+                })()}
+              </section>
+            )}
           </>
         )}
       </div>
-
       {selectedJob && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#0A1821]/45 p-4">
           <div className="w-full max-w-lg rounded-3xl bg-white p-6 shadow-2xl sm:p-8">

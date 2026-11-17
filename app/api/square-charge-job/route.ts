@@ -168,7 +168,7 @@ export async function POST(request: Request) {
     const { data: customerService, error: customerServiceError } =
       await supabase
         .from("customer_services")
-        .select("id, customer_id, agreed_price, status")
+        .select("id, customer_id, service_id, agreed_price, status")
         .eq("id", job.customer_service_id)
         .maybeSingle()
     if (customerServiceError) {
@@ -191,6 +191,19 @@ export async function POST(request: Request) {
       return NextResponse.json(
         { error: "This recurring service is not active." },
         { status: 400 }
+      )
+    }
+    const { data: serviceDetails, error: serviceDetailsError } = await supabase
+      .from("services")
+      .select("id, frequency")
+      .eq("id", customerService.service_id)
+      .maybeSingle()
+
+    if (serviceDetailsError || !serviceDetails || !["weekly", "biweekly", "twice-weekly"].includes(serviceDetails.frequency)) {
+      console.error("Recurring service frequency lookup error:", serviceDetailsError)
+      return NextResponse.json(
+        { error: "We couldn't verify this customer's billing frequency. No payment was processed." },
+        { status: 500 }
       )
     }
     // ------------------------------------------------------------
@@ -349,7 +362,13 @@ export async function POST(request: Request) {
         { status: 400 }
       )
     }
-    const amountCents = Math.round(agreedPrice * 100)
+    // The saved agreed_price is the weekly total for twice-weekly service.
+    // Split that weekly amount into two equal charges, one per completed visit.
+    // Weekly and biweekly prices are charged in full after each completed visit.
+    const chargeAmount = serviceDetails.frequency === "twice-weekly"
+      ? Math.round((agreedPrice / 2) * 100) / 100
+      : agreedPrice
+    const amountCents = Math.round(chargeAmount * 100)
     // ------------------------------------------------------------
     // CHARGE SQUARE PRODUCTION
     // ------------------------------------------------------------
@@ -413,7 +432,7 @@ export async function POST(request: Request) {
           customer_id: customer.id,
           customer_service_id: customerService.id,
           job_id: job.id,
-          amount: agreedPrice,
+          amount: chargeAmount,
           status:
             squarePayment.status === "COMPLETED"
               ? "paid"
@@ -425,7 +444,7 @@ export async function POST(request: Request) {
               : null,
           square_payment_id: squarePayment.id,
           receipt_url: squarePayment.receipt_url || null,
-          notes: `Square payment for Dooty Done service job ${job.id}.`,
+          notes: `Square payment for Dooty Done service job ${job.id}. ${serviceDetails.frequency === "twice-weekly" ? "Half of the agreed weekly price." : "Full agreed price for this completed visit."}`,
         })
         .select(
           "id, job_id, amount, status, payment_method, paid_at, square_payment_id, receipt_url"
@@ -463,7 +482,7 @@ export async function POST(request: Request) {
           payment: {
             id: paymentRecord?.id ?? null,
             jobId: job.id,
-            amount: agreedPrice,
+            amount: chargeAmount,
             status: normalizedSquareStatus,
             squarePaymentId: squarePayment.id,
             receiptUrl: squarePayment.receipt_url || null,
@@ -488,7 +507,7 @@ export async function POST(request: Request) {
       payment: {
         id: paymentRecord?.id ?? null,
         jobId: job.id,
-        amount: agreedPrice,
+        amount: chargeAmount,
         status: "paid",
         squarePaymentId: squarePayment.id,
         receiptUrl: squarePayment.receipt_url || null,
