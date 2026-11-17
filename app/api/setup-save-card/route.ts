@@ -55,10 +55,23 @@ export async function POST(request: Request) {
     const body = await request.json().catch(() => null)
     const token = String(body?.token || "").trim()
     const sourceId = String(body?.sourceId || "").trim()
+    const consentGiven = body?.consentGiven
 
     if (!token || !sourceId) {
       return NextResponse.json(
         { error: "A valid setup link and card token are required." },
+        { status: 400 }
+      )
+    }
+
+    // Consent is required on the server too. Never contact Square unless
+    // the customer explicitly submitted consent as the boolean value true.
+    if (consentGiven !== true) {
+      return NextResponse.json(
+        {
+          error:
+            "Please authorize Dooty Done to keep this card on file before continuing.",
+        },
         { status: 400 }
       )
     }

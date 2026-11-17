@@ -100,7 +100,10 @@ export default function CustomerSetupPage() {
             "This setup link is invalid, expired, already used, or no longer available."
           )
         }
-        if (setupRow.quote_status !== "accepted") {
+        // Quote-based customers must have an accepted quote. Manual
+        // registrations have no quote_id and are validated by the database
+        // function against their active recurring service.
+        if (setupRow.quote_id !== null && setupRow.quote_status !== "accepted") {
           throw new Error("This recurring service has not been approved yet.")
         }
         if (
@@ -247,7 +250,7 @@ export default function CustomerSetupPage() {
         body: JSON.stringify({
           token,
           sourceId: tokenResult.token,
-          consentGiven: true,
+          consentGiven,
         }),
       })
       const result = await response.json().catch(() => null)
@@ -444,7 +447,8 @@ export default function CustomerSetupPage() {
                     loadingSetup ||
                     loadingCard ||
                     !cardReady ||
-                    !squareLoaded
+                    !squareLoaded ||
+                    !consentGiven
                   }
                   className="mt-6 w-full rounded-full bg-[#678739] px-6 py-4 text-base font-black text-white shadow-lg transition hover:bg-[#536f2e] disabled:cursor-not-allowed disabled:opacity-60"
                 >
@@ -469,3 +473,4 @@ export default function CustomerSetupPage() {
     </>
   )
 }
+
