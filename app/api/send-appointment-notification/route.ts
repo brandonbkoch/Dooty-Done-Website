@@ -1,5 +1,6 @@
 import { Resend } from "resend"
 import { createClient } from "@supabase/supabase-js"
+import { createEmailPreferencesToken, getEmailPreferencesUrl } from "@/lib/email-preferences"
 
 const resend = new Resend(process.env.RESEND_API_KEY)
 
@@ -146,7 +147,7 @@ export async function POST(request: Request) {
 
     const { data: customer, error: customerError } = await adminSupabase
       .from("customers")
-      .select("id, first_name, last_name, email, address")
+      .select("id, first_name, last_name, email, address, notify_email")
       .eq("id", appointment.customer_id)
       .single()
 
@@ -158,6 +159,16 @@ export async function POST(request: Request) {
       )
     }
 
+    // These are optional service updates. Customers who have opted out
+    // should not receive them. Treat a missing legacy value as enabled.
+    if (customer.notify_email === false) {
+      return Response.json({
+        success: true,
+        skipped: true,
+        reason: "email_updates_disabled",
+      })
+    }
+
     if (!customer.email) {
       return Response.json({
         success: false,
@@ -165,6 +176,9 @@ export async function POST(request: Request) {
         reason: "customer_has_no_email",
       })
     }
+
+    const preferencesToken = createEmailPreferencesToken(customer.id, customer.email)
+    const preferencesUrl = getEmailPreferencesUrl(preferencesToken)
 
     const appointmentDateTime = new Date(appointment.scheduled_at).toLocaleString(
       "en-US",
@@ -262,6 +276,9 @@ export async function POST(request: Request) {
             <p style="margin: 0;">Dooty Done LLC</p>
             <p style="margin: 4px 0 0;">(719) 425-8838</p>
             <p style="margin: 4px 0 0;">We scoop. You relax.</p>
+            <p style="margin: 12px 0 0;">
+              <a href="${escapeHtml(preferencesUrl)}" style="color: #678739; text-decoration: underline;">Manage email preferences or unsubscribe</a>
+            </p>
           </div>
         </div>
       `,

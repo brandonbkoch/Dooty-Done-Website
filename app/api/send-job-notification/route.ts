@@ -1,5 +1,6 @@
 import { Resend } from "resend"
 import { createClient } from "@supabase/supabase-js"
+import { createEmailPreferencesToken, getEmailPreferencesUrl } from "@/lib/email-preferences"
 
 const resend = new Resend(process.env.RESEND_API_KEY)
 
@@ -161,7 +162,7 @@ export async function POST(request: Request) {
 
     const { data: customer, error: customerError } = await supabase
       .from("customers")
-      .select("id, first_name, last_name, email, address")
+      .select("id, first_name, last_name, email, address, notify_email")
       .eq("id", customerService.customer_id)
       .single()
 
@@ -177,13 +178,26 @@ export async function POST(request: Request) {
       )
     }
 
+    // Optional service-update emails are sent only when the customer has opted in.
+    // Existing customers without a saved preference default to enabled.
+    if (customer.notify_email === false) {
+      return Response.json({
+        success: true,
+        skipped: true,
+        reason: "customer_opted_out_of_email_updates",
+      })
+    }
+
     if (!customer.email) {
       return Response.json({
-        success: false,
+        success: true,
         skipped: true,
         reason: "customer_has_no_email",
       })
     }
+
+    const preferencesToken = createEmailPreferencesToken(customer.id, customer.email)
+    const preferencesUrl = getEmailPreferencesUrl(preferencesToken)
 
     const { data: service } = await supabase
       .from("services")
@@ -355,6 +369,9 @@ export async function POST(request: Request) {
 
             <p style="margin: 4px 0 0;">
               We scoop. You relax.
+            </p>
+            <p style="margin: 12px 0 0;">
+              <a href="${escapeHtml(preferencesUrl)}" style="color: #678739; text-decoration: underline;">Manage email preferences or unsubscribe</a>
             </p>
           </div>
         </div>

@@ -726,6 +726,8 @@ const dogsValue = String(formData.get("dogs") || "").trim()
 
 
     const notes = String(formData.get("notes") || "").trim()
+    const notifyEmail = formData.get("notify_email") === "true"
+    const notifySms = formData.get("notify_sms") === "true"
 
 
 
@@ -865,6 +867,8 @@ const nameParts = name.split(/\s+/)
         p_service: service,
         p_scheduled_at: scheduledAt,
         p_notes: notes || null,
+        p_notify_email: notifyEmail,
+        p_notify_sms: notifySms,
       })
 
       if (error) {
@@ -4425,6 +4429,44 @@ const nameParts = name.split(/\s+/)
 
 
 
+
+                {/* NOTIFICATION PREFERENCES */}
+                <div className="rounded-2xl border border-[#0A1821]/10 bg-[#F1F5EA] p-5">
+                  <p className="font-extrabold">How would you like to receive service updates?</p>
+                  <p className="mt-1 text-sm leading-6 text-[#0A1821]/60">
+                    Choose email, text, both, or neither. You can change these preferences later.
+                  </p>
+
+                  <div className="mt-4 space-y-3">
+                    <label className="flex items-start gap-3 text-sm font-semibold">
+                      <input
+                        type="checkbox"
+                        id="notify_email"
+                        name="notify_email"
+                        value="true"
+                        defaultChecked
+                        className="mt-0.5 h-4 w-4 accent-[#678739]"
+                      />
+                      <span>Email service updates</span>
+                    </label>
+
+                    <label className="flex items-start gap-3 text-sm font-semibold">
+                      <input
+                        type="checkbox"
+                        id="notify_sms"
+                        name="notify_sms"
+                        value="true"
+                        className="mt-0.5 h-4 w-4 accent-[#678739]"
+                      />
+                      <span>
+                        Text message service updates
+                        <span className="mt-1 block text-xs font-normal leading-5 text-[#0A1821]/55">
+                          Message and data rates may apply. Reply STOP to opt out. Consent is not required to purchase service.
+                        </span>
+                      </span>
+                    </label>
+                  </div>
+                </div>
 
                 {/* ADDRESS + ZIP */}
                 <div className="grid gap-5 sm:grid-cols-[1fr_180px]">
