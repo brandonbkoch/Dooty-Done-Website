@@ -14,6 +14,55 @@ import { supabase } from "../lib/supabase"
 
 
 
+// All Dooty Done appointment dates and times are based on Colorado time,
+// regardless of the customer's device timezone. Intl handles MST/MDT changes.
+function getColoradoDate(): string {
+  const parts = new Intl.DateTimeFormat("en-US", {
+    timeZone: "America/Denver",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).formatToParts(new Date());
+
+  const values = Object.fromEntries(parts.map((part) => [part.type, part.value]));
+  return `${values.year}-${values.month}-${values.day}`;
+}
+
+function coloradoTimeToUTC(date: string, time: string): string {
+  const [year, month, day] = date.split("-").map(Number);
+  const [hour, minute] = time.split(":").map(Number);
+
+  const targetAsUTC = Date.UTC(year, month - 1, day, hour, minute);
+  const formatter = new Intl.DateTimeFormat("en-US", {
+    timeZone: "America/Denver",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
+    hourCycle: "h23",
+  });
+
+  // Resolve the UTC instant that corresponds to the requested Colorado wall time.
+  let utcGuess = targetAsUTC;
+  for (let attempt = 0; attempt < 4; attempt++) {
+    const parts = formatter.formatToParts(new Date(utcGuess));
+    const values = Object.fromEntries(parts.map((part) => [part.type, part.value]));
+    const formattedAsUTC = Date.UTC(
+      Number(values.year),
+      Number(values.month) - 1,
+      Number(values.day),
+      Number(values.hour),
+      Number(values.minute),
+      Number(values.second)
+    );
+    utcGuess += targetAsUTC - formattedAsUTC;
+  }
+
+  return new Date(utcGuess).toISOString();
+}
+
 const services = [
 
 
@@ -506,7 +555,7 @@ export default function Home() {
 
 
 
-        .gte("available_date", new Date().toISOString().split("T")[0])
+        .gte("available_date", getColoradoDate())
 
 
 
@@ -842,9 +891,7 @@ const nameParts = name.split(/\s+/)
     setIsSubmitting(true)
 
     try {
-      const scheduledAt = new Date(
-        `${consultationDate} ${consultationTime}`
-      ).toISOString()
+      const scheduledAt = coloradoTimeToUTC(consultationDate, consultationTime)
 
       // Temporary diagnostics. Do not log customer names, email addresses, or phone numbers.
       const diagnosticId = `quote-${Date.now()}`
