@@ -1,19 +1,9 @@
 import { Resend } from "resend"
 import { createClient } from "@supabase/supabase-js"
-import { createEmailPreferencesToken, getEmailPreferencesUrl } from "@/lib/email-preferences"
-
-const resend = new Resend(process.env.RESEND_API_KEY)
-
-// This client is used only to validate the logged-in admin session.
-const authSupabase = createClient(
-  process.env.NEXT_PUBLIC_SUPABASE_URL!,
-  process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY!,
-  {
-    auth: {
-      persistSession: false,
-    },
-  }
-)
+import {
+  createEmailPreferencesToken,
+  getEmailPreferencesUrl,
+} from "@/lib/email-preferences"
 
 type NotificationType = "start_trip" | "arrived" | "completed"
 
@@ -32,6 +22,17 @@ export async function POST(request: Request) {
       )
     }
 
+    if (
+      !process.env.NEXT_PUBLIC_SUPABASE_URL ||
+      !process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY
+    ) {
+      console.error("Missing Supabase environment variables")
+      return Response.json(
+        { error: "Database service is not configured." },
+        { status: 500 }
+      )
+    }
+
     const authorization = request.headers.get("authorization")
 
     if (!authorization?.startsWith("Bearer ")) {
@@ -43,15 +44,22 @@ export async function POST(request: Request) {
 
     const accessToken = authorization.replace("Bearer ", "").trim()
 
-    // Use the authenticated admin's Supabase session for database access.
-    // This avoids requiring SUPABASE_SECRET_KEY in local development while
-    // still enforcing Supabase Row Level Security.
-    const adminSupabase = createClient(
-      process.env.NEXT_PUBLIC_SUPABASE_URL!,
-      process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY!,
+    if (!accessToken) {
+      return Response.json(
+        { error: "Authentication required." },
+        { status: 401 }
+      )
+    }
+
+    // Match the working recurring-job notification route: use one Supabase
+    // client with the admin access token attached to every database request.
+    const supabase = createClient(
+      process.env.NEXT_PUBLIC_SUPABASE_URL,
+      process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY,
       {
         auth: {
           persistSession: false,
+          autoRefreshToken: false,
         },
         global: {
           headers: {
@@ -64,9 +72,10 @@ export async function POST(request: Request) {
     const {
       data: { user },
       error: userError,
-    } = await authSupabase.auth.getUser(accessToken)
+    } = await supabase.auth.getUser()
 
     if (userError || !user) {
+      console.error("Consultation notification authentication error:", userError)
       return Response.json(
         { error: "Authentication failed." },
         { status: 401 }
@@ -102,23 +111,26 @@ export async function POST(request: Request) {
       )
     }
 
-    const { data: appointment, error: appointmentError } = await adminSupabase
+    const { data: appointment, error: appointmentError } = await supabase
       .from("appointments")
       .select("id, scheduled_at, appointment_type, status, customer_id")
       .eq("id", appointmentId)
       .single()
 
     if (appointmentError || !appointment) {
-      console.error("Load consultation notification data error:", appointmentError)
+      console.error(
+        "Load consultation notification data error:",
+        appointmentError
+      )
       return Response.json(
-        { error: "Consultation appointment could not be found." },
+        {
+          error: "Consultation appointment could not be found.",
+          details: appointmentError?.message || null,
+        },
         { status: 404 }
       )
     }
 
-    // The existing booking system represents these appointments as a
-    // "free quote". Normalize the stored value so minor formatting
-    // differences such as "free_quote" or "Free Quote" are also accepted.
     const normalizedAppointmentType = String(
       appointment.appointment_type ?? ""
     )
@@ -126,16 +138,15 @@ export async function POST(request: Request) {
       .toLowerCase()
       .replace(/[_-]+/g, " ")
 
-    const isFreeQuoteConsultation =
+    const isConsultation =
       normalizedAppointmentType === "free quote" ||
       normalizedAppointmentType === "consultation"
 
-    if (!isFreeQuoteConsultation) {
+    if (!isConsultation) {
       console.error(
         "Unexpected appointment type for consultation notification:",
         appointment.appointment_type
       )
-
       return Response.json(
         {
           error: "This appointment is not a free quote consultation.",
@@ -145,22 +156,27 @@ export async function POST(request: Request) {
       )
     }
 
-    const { data: customer, error: customerError } = await adminSupabase
+    const { data: customer, error: customerError } = await supabase
       .from("customers")
       .select("id, first_name, last_name, email, address, notify_email")
       .eq("id", appointment.customer_id)
       .single()
 
     if (customerError || !customer) {
-      console.error("Load consultation customer data error:", customerError)
+      console.error(
+        "Load consultation customer data error:",
+        customerError
+      )
       return Response.json(
-        { error: "Customer could not be found." },
+        {
+          error: "Customer could not be found.",
+          details: customerError?.message || null,
+        },
         { status: 404 }
       )
     }
 
-    // These are optional service updates. Customers who have opted out
-    // should not receive them. Treat a missing legacy value as enabled.
+    // Service updates are optional. Missing legacy preferences default to enabled.
     if (customer.notify_email === false) {
       return Response.json({
         success: true,
@@ -171,27 +187,29 @@ export async function POST(request: Request) {
 
     if (!customer.email) {
       return Response.json({
-        success: false,
+        success: true,
         skipped: true,
         reason: "customer_has_no_email",
       })
     }
 
-    const preferencesToken = createEmailPreferencesToken(customer.id, customer.email)
+    const preferencesToken = createEmailPreferencesToken(
+      customer.id,
+      customer.email
+    )
     const preferencesUrl = getEmailPreferencesUrl(preferencesToken)
 
-    const appointmentDateTime = new Date(appointment.scheduled_at).toLocaleString(
-      "en-US",
-      {
-        timeZone: "America/Denver",
-        weekday: "long",
-        month: "long",
-        day: "numeric",
-        year: "numeric",
-        hour: "numeric",
-        minute: "2-digit",
-      }
-    )
+    const appointmentDateTime = new Date(
+      appointment.scheduled_at
+    ).toLocaleString("en-US", {
+      timeZone: "America/Denver",
+      weekday: "long",
+      month: "long",
+      day: "numeric",
+      year: "numeric",
+      hour: "numeric",
+      minute: "2-digit",
+    })
 
     let subject = ""
     let heading = ""
@@ -200,20 +218,18 @@ export async function POST(request: Request) {
     if (notificationType === "start_trip") {
       subject = "Dooty Done is on the way 🐾"
       heading = "We're on the way!"
-      message = `Hi ${customer.first_name}! Dooty Done is on the way to your home for your free consultation.`
-    }
-
-    if (notificationType === "arrived") {
+      message = `Hi ${customer.first_name || "there"}! Dooty Done is on the way to your home for your free consultation.`
+    } else if (notificationType === "arrived") {
       subject = "Dooty Done has arrived 🐾"
       heading = "We've arrived!"
-      message = `Hi ${customer.first_name}! We're at your home for your free consultation and are ready to take a look at the yard.`
-    }
-
-    if (notificationType === "completed") {
+      message = `Hi ${customer.first_name || "there"}! We're at your home for your free consultation and are ready to take a look at the yard.`
+    } else {
       subject = "Your Dooty Done consultation is complete 🐾"
       heading = "Consultation complete!"
-      message = `Hi ${customer.first_name}! Thanks for meeting with Dooty Done. We'll use what we discussed to prepare your service quote and follow up with you.`
+      message = `Hi ${customer.first_name || "there"}! Thanks for meeting with Dooty Done. We'll use what we discussed to prepare your service quote and follow up with you.`
     }
+
+    const resend = new Resend(process.env.RESEND_API_KEY)
 
     const { data, error } = await resend.emails.send({
       from: "Dooty Done <contact@dootydone.com>",
@@ -260,7 +276,7 @@ export async function POST(request: Request) {
 
             <p style="margin: 6px 0;">
               <strong>Address:</strong>
-              ${escapeHtml(customer.address)}
+              ${escapeHtml(customer.address || "Address on file")}
             </p>
           </div>
 
@@ -301,14 +317,19 @@ export async function POST(request: Request) {
   } catch (error) {
     console.error("Consultation notification unexpected error:", error)
     return Response.json(
-      { error: "Something went wrong while sending the consultation notification." },
+      {
+        error:
+          error instanceof Error
+            ? error.message
+            : "Something went wrong while sending the consultation notification.",
+      },
       { status: 500 }
     )
   }
 }
 
 function escapeHtml(value: string) {
-  return value
+  return String(value ?? "")
     .replace(/&/g, "&amp;")
     .replace(/</g, "&lt;")
     .replace(/>/g, "&gt;")
