@@ -1,6 +1,6 @@
 import { Resend } from "resend"
 import { createClient } from "@supabase/supabase-js"
-import { randomBytes } from "crypto"
+import { createHash, createHmac, randomBytes } from "crypto"
 
 const resend = new Resend(process.env.RESEND_API_KEY)
 
@@ -530,6 +530,49 @@ export async function POST(request: Request) {
       `https://dootydone.com/setup?token=` +
       encodeURIComponent(token)
 
+    // Create a stable, opaque cancellation token for this specific active
+    // recurring service. Deriving it from the server-only Supabase secret
+    // lets the same cancellation link be re-sent without invalidating older
+    // welcome emails. Only its SHA-256 hash is stored in the database.
+    const cancellationToken = createHmac(
+      "sha256",
+      process.env.SUPABASE_SECRET_KEY!
+    )
+      .update(`dooty-done-service-cancellation:${customerId}:${customerService.id}`)
+      .digest("hex")
+
+    const cancellationTokenHash = createHash("sha256")
+      .update(cancellationToken)
+      .digest("hex")
+
+    const { error: cancellationTokenError } = await adminSupabase
+      .from("service_cancellation_tokens")
+      .upsert(
+        {
+          customer_id: customerId,
+          customer_service_id: customerService.id,
+          token_hash: cancellationTokenHash,
+          revoked_at: null,
+        },
+        { onConflict: "token_hash" }
+      )
+
+    if (cancellationTokenError) {
+      console.error(
+        "Create recurring-service cancellation link error:",
+        cancellationTokenError
+      )
+
+      return Response.json(
+        { error: "We couldn't prepare the customer's secure cancellation link." },
+        { status: 500 }
+      )
+    }
+
+    const cancellationUrl =
+      `https://dootydone.com/cancel-service?token=` +
+      encodeURIComponent(cancellationToken)
+
     const frequencyLabel =
       serviceFrequency === "weekly"
         ? "Weekly"
@@ -675,6 +718,50 @@ export async function POST(request: Request) {
                 This secure link expires in 24 hours.
                 If you need a new link, please contact
                 Dooty Done.
+              </p>
+            </div>
+
+            <div
+              style="
+                margin-top: 22px;
+                padding: 20px;
+                background: #F1F5EA;
+                border: 1px solid rgba(103, 135, 57, 0.20);
+                border-radius: 16px;
+              "
+            >
+              <h2 style="margin: 0 0 8px; font-size: 18px;">
+                Manage or Cancel Your Service
+              </h2>
+              <p style="margin: 6px 0;">
+                You are not locked into a minimum service period. You may
+                cancel your recurring service at any time without a recurring
+                cancellation fee or early termination penalty.
+              </p>
+              <p style="margin: 6px 0;">
+                Use your secure link below whenever you need to manage or
+                cancel this recurring service. You will be asked to confirm
+                before the cancellation takes effect.
+              </p>
+              <div style="margin-top: 16px;">
+                <a
+                  href="${cancellationUrl}"
+                  style="
+                    display: inline-block;
+                    background: #0A1821;
+                    color: #ffffff;
+                    text-decoration: none;
+                    font-weight: 800;
+                    border-radius: 999px;
+                    padding: 12px 20px;
+                  "
+                >
+                  Manage or Cancel My Service
+                </a>
+              </div>
+              <p style="margin: 12px 0 0; color: #5d6870; font-size: 12px;">
+                This link is unique to your recurring service. Keep this email
+                so you can access it later.
               </p>
             </div>
 

@@ -1712,7 +1712,7 @@ export default function AdminDashboard() {
       : "this customer"
 
     const confirmed = window.confirm(
-      `Stop recurring service for ${customerName}? This will stop their recurring schedule and cancel future jobs, but it will keep their customer and completed-job history.`
+      `Cancel recurring service for ${customerName}? This will stop the recurring schedule and cancel future jobs. The customer will receive a cancellation confirmation email when an email address is on file. Completed service and payment history will be kept. There is no recurring-service cancellation fee or early termination penalty.`
     )
 
     if (!confirmed) return
@@ -1720,75 +1720,55 @@ export default function AdminDashboard() {
     setRecurringBusy(true)
     setErrorMessage("")
 
-    const { error: serviceError } = await supabase
-      .from("customer_services")
-      .update({ status: "cancelled" })
-      .eq("id", customerService.id)
+    try {
+      const {
+        data: { session },
+        error: sessionError,
+      } = await supabase.auth.getSession()
 
-    if (serviceError) {
-      console.error("Stop service error:", serviceError)
-      setErrorMessage("We couldn't stop that recurring service. Please try again.")
-      setRecurringBusy(false)
-      return
-    }
+      if (sessionError || !session?.access_token) {
+        throw new Error("Your admin session has expired. Please log in again.")
+      }
 
-    const { error: scheduleError } = await supabase
-      .from("recurring_schedules")
-      .update({ active: false })
-      .eq("customer_service_id", customerService.id)
-
-    if (scheduleError) {
-      console.error("Stop recurring schedule error:", scheduleError)
-      setErrorMessage(
-        "The recurring service was cancelled, but the schedule could not be deactivated."
-      )
-      setRecurringBusy(false)
-      await loadDashboard()
-      return
-    }
-
-    const { error: jobError } = await supabase
-      .from("jobs")
-      .update({ status: "cancelled" })
-      .eq("customer_service_id", customerService.id)
-      .gte("scheduled_for", new Date().toISOString())
-      .in("status", ["scheduled", "on_the_way", "arrived", "in_progress"])
-
-    if (jobError) {
-      console.error("Cancel future jobs error:", jobError)
-      setErrorMessage(
-        "The service and schedule were stopped, but some future jobs could not be cancelled."
-      )
-      setRecurringBusy(false)
-      await loadDashboard()
-      return
-    }
-
-    const { error: customerError } = await supabase
-      .from("customers")
-      .update({
-        status: "cancelled",
-        service_frequency: null,
-        recurring_price: null,
+      const response = await fetch("/api/cancel-service", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${session.access_token}`,
+        },
+        body: JSON.stringify({
+          source: "admin",
+          customerServiceId: customerService.id,
+        }),
       })
-      .eq("id", customerService.customer_id)
 
-    if (customerError) {
-      console.error("Update cancelled customer error:", customerError)
-      setErrorMessage(
-        "The recurring service was stopped, but the customer record could not be fully updated."
-      )
-      setRecurringBusy(false)
+      const result = await response.json().catch(() => null)
+
+      if (!response.ok || !result?.success) {
+        throw new Error(
+          result?.error || "We couldn't cancel that recurring service. Please try again."
+        )
+      }
+
       await loadDashboard()
-      return
+
+      const emailMessage = result.emailSent
+        ? `A cancellation confirmation email was sent to ${customer?.email || "the customer's email address"}.`
+        : `The cancellation was completed, but the confirmation email could not be sent${result.emailError ? `: ${result.emailError}` : "."}`
+
+      alert(
+        `${customerName}'s recurring service has been cancelled. Future recurring jobs are cancelled and service history was kept.\n\n${emailMessage}`
+      )
+    } catch (error) {
+      console.error("Stop recurring service error:", error)
+      setErrorMessage(
+        error instanceof Error
+          ? error.message
+          : "We couldn't cancel that recurring service. Please try again."
+      )
+    } finally {
+      setRecurringBusy(false)
     }
-
-    await loadDashboard()
-    setRecurringBusy(false)
-
-    alert(
-      `${customerName}'s recurring service has been stopped. Future jobs are cancelled and service history was kept.`
-    )
   }
 
   const dayNames = [

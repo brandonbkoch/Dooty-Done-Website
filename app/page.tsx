@@ -1024,7 +1024,7 @@ const nameParts = name.split(/\s+/)
 
 
 
-        <div className="mx-auto flex max-w-7xl items-center justify-between px-5 py-3 sm:px-8">
+        <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-y-2 px-5 py-3 sm:px-8">
 
 
 
@@ -1206,6 +1206,14 @@ const nameParts = name.split(/\s+/)
 
             </a>
 
+            <a
+              href="/manage-service"
+              className="transition hover:text-[#678739]"
+              aria-label="Manage or cancel your service"
+            >
+              Manage Service
+            </a>
+
 
 
 
@@ -1241,6 +1249,18 @@ const nameParts = name.split(/\s+/)
 
 
           </a>
+
+
+
+          <div className="flex w-full justify-end border-t border-[#678739]/15 pt-2 lg:hidden">
+            <a
+              href="/manage-service"
+              className="inline-flex items-center rounded-full border border-[#678739]/25 bg-white px-4 py-2 text-xs font-extrabold text-[#536f2e] shadow-sm transition hover:bg-[#F1F5EA]"
+              aria-label="Manage or cancel your service"
+            >
+              Manage or Cancel Service
+            </a>
+          </div>
 
 
 
