@@ -1,0 +1,26 @@
+[35mapp/admin/page.tsx[m[36m:[m    if (user.email !== "[1;31mcontact.dootydone[m@gmail.com") {
+[35mapp/admin/payment-charge-test/page.tsx[m[36m:[m      if (user.email !== "[1;31mcontact.dootydone[m@gmail.com") {
+[35mapp/admin/payment-link-production/page.tsx[m[36m:[m      if (user.email !== "[1;31mcontact.dootydone[m@gmail.com") {
+[35mapp/admin/payment-link-test/page.tsx[m[36m:[m      if (user.email !== "[1;31mcontact.dootydone[m@gmail.com") {
+[35mapp/admin/payment-refund-test/page.tsx[m[36m:[m      if (user.email !== "[1;31mcontact.dootydone[m@gmail.com") {
+[35mapp/admin/payment-test/page.tsx[m[36m:[m      if (user.email !== "[1;31mcontact.dootydone[m@gmail.com") {
+[35mapp/api/send-appointment-notification/route.ts[m[36m:[m    if (user.email !== "[1;31mcontact.dootydone[m@gmail.com") {
+[35mapp/api/send-appointment-notification/route.ts[m[36m:[m      from: "Dooty Done <[1;31mcontact@dootydone[m.com>",
+[35mapp/api/send-appointment-notification/route.ts[m[36m:[m      replyTo: "[1;31mcontact.dootydone[m@gmail.com",
+[35mapp/api/send-job-notification/route.ts[m[36m:[m    if (user.email !== "[1;31mcontact.dootydone[m@gmail.com") {
+[35mapp/api/send-job-notification/route.ts[m[36m:[m      from: "Dooty Done <[1;31mcontact@dootydone[m.com>",
+[35mapp/api/send-job-notification/route.ts[m[36m:[m      replyTo: "[1;31mcontact.dootydone[m@gmail.com",
+[35mapp/api/send-notification/route.ts[m[36m:[m      from: "Dooty Done <[1;31mcontact@dootydone[m.com>",
+[35mapp/api/send-notification/route.ts[m[36m:[m      to: ["[1;31mcontact.dootydone[m@gmail.com"],
+[35mapp/api/send-payment-setup-link/route.ts[m[36m:[m    if (user.email !== "[1;31mcontact.dootydone[m@gmail.com") {
+[35mapp/api/send-payment-setup-link/route.ts[m[36m:[m        from: "Dooty Done <[1;31mcontact@dootydone[m.com>",
+[35mapp/api/send-payment-setup-link/route.ts[m[36m:[m        replyTo: "[1;31mcontact.dootydone[m@gmail.com",
+[35mapp/api/send-payment-setup-link/route.ts[m[36m:[m                [1;31mcontact.dootydone[m@gmail.com
+[35mapp/api/square-charge-job/route.ts[m[36m:[mconst ADMIN_EMAIL = "[1;31mcontact.dootydone[m@gmail.com"
+[35mapp/api/square-create-customer/route.ts[m[36m:[m    if (user.email !== "[1;31mcontact.dootydone[m@gmail.com") {
+[35mapp/api/square-create-payment-link-production/route.ts[m[36m:[mconst ADMIN_EMAIL = "[1;31mcontact.dootydone[m@gmail.com"
+[35mapp/api/square-create-payment-link/route.ts[m[36m:[mconst ADMIN_EMAIL = "[1;31mcontact.dootydone[m@gmail.com"
+[35mapp/api/square-refund-payment/route.ts[m[36m:[mconst ADMIN_EMAIL = "[1;31mcontact.dootydone[m@gmail.com"
+[35mapp/api/square-save-card/route.ts[m[36m:[m    if (user.email !== "[1;31mcontact.dootydone[m@gmail.com") {
+[35mapp/page.tsx[m[36m:[m                href="mailto:[1;31mcontact.dootydone[m\@gmail.com"
+[35mapp/page.tsx[m[36m:[m                  [1;31mcontact.dootydone[m\@gmail.com
