@@ -116,7 +116,7 @@ export default function AdminDashboard() {
   const router = useRouter()
 
   const [loading, setLoading] = useState(true)
-  const [adminTab, setAdminTab] = useState<"overview" | "add-customer" | "manage-customers">("overview")
+  const [adminTab, setAdminTab] = useState<"calendar" | "quotes" | "recurring" | "job-history" | "billing" | "add-customer" | "manage-customers">("calendar")
   const [manageSearch, setManageSearch] = useState("")
   const [manageCustomerId, setManageCustomerId] = useState<number | null>(null)
   const [manageEditMode, setManageEditMode] = useState(false)
@@ -1433,7 +1433,7 @@ export default function AdminDashboard() {
       const savedCustomerName = `${manualFirstName.trim()} ${manualLastName.trim()}`
       const savedCustomerEmail = manualEmail.trim()
       resetManualCustomerForm()
-      setAdminTab("overview")
+      setAdminTab("calendar")
       await loadDashboard()
 
       if (!appointmentId) {
@@ -3178,11 +3178,23 @@ export default function AdminDashboard() {
           </button>
         </div>
 
-        <div className="mb-8 flex flex-wrap gap-3 rounded-2xl border border-[#0A1821]/10 bg-white p-2 shadow-sm">
-          <button type="button" onClick={() => { setAdminTab("overview"); setErrorMessage("") }} className={`rounded-xl px-5 py-3 text-sm font-black transition ${adminTab === "overview" ? "bg-[#678739] text-white" : "text-[#0A1821]/65 hover:bg-[#F1F5EA]"}`}>Dashboard &amp; Quote Management</button>
-          <button type="button" onClick={() => { setAdminTab("add-customer"); setErrorMessage("") }} className={`rounded-xl px-5 py-3 text-sm font-black transition ${adminTab === "add-customer" ? "bg-[#678739] text-white" : "text-[#0A1821]/65 hover:bg-[#F1F5EA]"}`}>+ Add New Customer</button>
-          <button type="button" onClick={() => { setAdminTab("manage-customers"); setManageCustomerId(null); setManageEditMode(false); setErrorMessage("") }} className={`rounded-xl px-5 py-3 text-sm font-black transition ${adminTab === "manage-customers" ? "bg-[#678739] text-white" : "text-[#0A1821]/65 hover:bg-[#F1F5EA]"}`}>Manage Customers</button>
-        </div>
+        <nav className="mb-8 rounded-2xl border border-[#0A1821]/10 bg-white p-2 shadow-sm">
+          <div className="flex flex-wrap gap-2">
+            {([
+              ["calendar", "Calendar"],
+              ["quotes", "Quotes"],
+              ["recurring", "Recurring Services"],
+              ["job-history", "Job History"],
+              ["billing", "Payment History"],
+              ["manage-customers", "Customers"],
+            ] as const).map(([tab, label]) => (
+              <button key={tab} type="button" onClick={() => { setAdminTab(tab); if (tab === "manage-customers") { setManageCustomerId(null); setManageEditMode(false) }; setErrorMessage("") }} className={`rounded-xl px-4 py-3 text-sm font-black transition ${adminTab === tab ? "bg-[#678739] text-white" : "text-[#0A1821]/65 hover:bg-[#F1F5EA]"}`}>
+                {label}
+              </button>
+            ))}
+            <button type="button" onClick={() => { setAdminTab("add-customer"); setErrorMessage("") }} className={`rounded-xl px-4 py-3 text-sm font-black transition ${adminTab === "add-customer" ? "bg-[#678739] text-white" : "text-[#0A1821]/65 hover:bg-[#F1F5EA]"}`}>+ Add Customer</button>
+          </div>
+        </nav>
 
         {errorMessage && (
           <div className="mb-8 rounded-2xl border border-red-200 bg-red-50 px-5 py-4 text-sm font-semibold text-red-700">
@@ -3198,12 +3210,14 @@ export default function AdminDashboard() {
           </div>
         ) : (
           <>
-            {adminTab === "overview" ? (
+            {adminTab !== "add-customer" && adminTab !== "manage-customers" ? (
             <>
+            {adminTab === "calendar" && (
+              <>
             <div className="grid gap-5 sm:grid-cols-2 lg:grid-cols-4">
               <div className="rounded-3xl border border-[#0A1821]/10 bg-white p-6 shadow-sm">
                 <p className="text-sm font-extrabold uppercase tracking-wide text-[#0A1821]/45">
-                  Recent Customers
+                  Total Customers
                 </p>
 
                 <p className="mt-3 text-4xl font-black text-[#678739]">
@@ -3569,6 +3583,10 @@ export default function AdminDashboard() {
               )}
             </section>
 
+              </>
+            )}
+
+            {adminTab === "job-history" && (
             <section className="mt-8 rounded-3xl border border-[#0A1821]/10 bg-white p-6 shadow-sm sm:p-8">
               <div className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
                 <div>
@@ -3629,6 +3647,9 @@ export default function AdminDashboard() {
               </div>
             </section>
 
+            )}
+
+            {adminTab === "billing" && (
             <section className="mt-8 rounded-3xl border border-[#0A1821]/10 bg-white p-6 shadow-sm sm:p-8">
               <div className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
                 <div>
@@ -3718,6 +3739,9 @@ export default function AdminDashboard() {
               )}
             </section>
 
+            )}
+
+            {adminTab === "calendar" && (
             <div className="mt-10 grid gap-8 lg:grid-cols-[1.2fr_0.8fr]">
               <section className="rounded-3xl border border-[#0A1821]/10 bg-white p-6 shadow-sm sm:p-8">
                 <div className="flex items-center justify-between gap-4">
@@ -3959,6 +3983,9 @@ export default function AdminDashboard() {
               </section>
             </div>
 
+            )}
+
+            {adminTab === "quotes" && (
             <section className="mt-8 rounded-3xl border border-[#0A1821]/10 bg-white p-6 shadow-sm sm:p-8">
               <div className="flex flex-col gap-2 sm:flex-row sm:items-end sm:justify-between">
                 <div>
@@ -4231,6 +4258,10 @@ export default function AdminDashboard() {
               </div>
             </section>
 
+            )}
+
+            {adminTab === "recurring" && (
+              <>
             <section className="mt-8 rounded-3xl border border-[#0A1821]/10 bg-white p-6 shadow-sm sm:p-8">
               <div className="flex flex-col gap-2 sm:flex-row sm:items-end sm:justify-between">
                 <div>
@@ -4709,9 +4740,9 @@ export default function AdminDashboard() {
 
               <form
                 onSubmit={handleSaveRecurringSchedule}
-                className="mt-6 space-y-5"
+                className="mt-5 grid gap-4 lg:grid-cols-2"
               >
-                <div>
+                <div className="lg:col-span-2">
                   <label
                     htmlFor="schedule-customer-service"
                     className="mb-2 block text-sm font-extrabold"
@@ -4839,7 +4870,7 @@ export default function AdminDashboard() {
                 </button>
               </form>
 
-              <div className="mt-8 border-t border-[#0A1821]/10 pt-6">
+              <div className="mt-6 border-t border-[#0A1821]/10 pt-5">
                 <div className="flex items-center justify-between gap-4">
                   <h3 className="text-lg font-black">Current Schedules</h3>
 
@@ -4848,7 +4879,7 @@ export default function AdminDashboard() {
                   </span>
                 </div>
 
-                <div className="mt-4 space-y-3">
+                <div className="mt-3 grid gap-3 md:grid-cols-2">
                   {recurringSchedules.filter((schedule) => schedule.active).length === 0 ? (
                     <div className="rounded-2xl bg-[#F1F5EA] p-5 text-sm font-semibold text-[#0A1821]/60">
                       No recurring schedules have been set up yet.
@@ -4903,69 +4934,9 @@ export default function AdminDashboard() {
                 </div>
               </div>
             </section>
+              </>
+            )}
 
-            <section className="mt-8 rounded-3xl border border-[#0A1821]/10 bg-white p-6 shadow-sm sm:p-8">
-              <div>
-                <p className="font-extrabold uppercase tracking-[0.15em] text-[#678739]">
-                  Customers
-                </p>
-
-                <h2 className="mt-2 text-2xl font-black">
-                  Recent Customers
-                </h2>
-              </div>
-
-              <div className="mt-6 overflow-x-auto">
-                <table className="w-full min-w-[720px] text-left">
-                  <thead>
-                    <tr className="border-b border-[#0A1821]/10 text-xs uppercase tracking-wide text-[#0A1821]/45">
-                      <th className="pb-3 pr-4">Customer</th>
-                      <th className="pb-3 pr-4">Phone</th>
-                      <th className="pb-3 pr-4">Dogs</th>
-                      <th className="pb-3 pr-4">Status</th>
-                      <th className="pb-3">Address</th>
-                    </tr>
-                  </thead>
-
-                  <tbody>
-                    {customers.map((customer) => (
-                      <tr
-                        key={customer.id}
-                        className="border-b border-[#0A1821]/5 last:border-0"
-                      >
-                        <td className="py-4 pr-4 font-black">
-                          {customer.first_name} {customer.last_name}
-                        </td>
-
-                        <td className="py-4 pr-4 text-sm">
-                          {customer.phone}
-                        </td>
-
-                        <td className="py-4 pr-4 text-sm">
-                          {customer.number_of_dogs ?? "—"}
-                        </td>
-
-                        <td className="py-4 pr-4">
-                          <span className="rounded-full bg-[#F1F5EA] px-3 py-1 text-xs font-black uppercase text-[#536f2e]">
-                            {customer.status}
-                          </span>
-                        </td>
-
-                        <td className="py-4 text-sm text-[#0A1821]/60">
-                          {customer.address}
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-
-                {customers.length === 0 && (
-                  <div className="py-8 text-center text-sm font-semibold text-[#0A1821]/50">
-                    No customers found.
-                  </div>
-                )}
-              </div>
-            </section>
             </>
             ) : adminTab === "add-customer" ? (
               <section className="rounded-3xl border border-[#0A1821]/10 bg-white p-6 shadow-sm sm:p-8">
