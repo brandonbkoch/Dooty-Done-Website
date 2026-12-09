@@ -27,6 +27,8 @@ type CustomerRow = {
   first_name: string
   last_name: string
   email: string | null
+  notify_email: boolean
+  notify_sms: boolean
 }
 
 type ServiceRow = {
@@ -130,7 +132,7 @@ async function loadCancellationContext(
   const [customerResult, serviceResult] = await Promise.all([
     adminSupabase
       .from("customers")
-      .select("id, first_name, last_name, email")
+      .select("id, first_name, last_name, email, notify_email, notify_sms")
       .eq("id", customerService.customer_id)
       .single(),
     adminSupabase

@@ -5781,7 +5781,7 @@ const nameParts = name.split(/\s+/)
 
 
 
-                href="mailto:contact.dootydone\@gmail.com"
+                href="mailto:contact.dootydone@gmail.com"
 
 
 
@@ -5813,7 +5813,7 @@ const nameParts = name.split(/\s+/)
 
 
 
-                  contact.dootydone\@gmail.com
+                  contact.dootydone@gmail.com
 
 
 
