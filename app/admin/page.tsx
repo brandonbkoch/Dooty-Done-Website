@@ -108,15 +108,29 @@ type Payment = {
   paid_at: string | null
   square_payment_id: string | null
   receipt_url: string | null
+  customer_name_snapshot?: string | null
+  customer_email_snapshot?: string | null
   notes?: string | null
   created_at?: string | null
+}
+
+type CustomerHistoryRecord = {
+  id: number
+  original_customer_id: number
+  customer_name: string
+  customer_email: string | null
+  record_type: string
+  original_record_id: number | null
+  record_at: string | null
+  details: Record<string, unknown>
+  archived_at: string
 }
 
 export default function AdminDashboard() {
   const router = useRouter()
 
   const [loading, setLoading] = useState(true)
-  const [adminTab, setAdminTab] = useState<"calendar" | "quotes" | "recurring" | "job-history" | "billing" | "add-customer" | "manage-customers">("calendar")
+  const [adminTab, setAdminTab] = useState<"calendar" | "quotes" | "recurring" | "job-history" | "billing" | "customer-history" | "add-customer" | "manage-customers">("calendar")
   const [manageSearch, setManageSearch] = useState("")
   const [manageCustomerId, setManageCustomerId] = useState<number | null>(null)
   const [manageEditMode, setManageEditMode] = useState(false)
@@ -208,6 +222,10 @@ export default function AdminDashboard() {
 
   const [jobs, setJobs] = useState<Job[]>([])
   const [payments, setPayments] = useState<Payment[]>([])
+  const [customerHistory, setCustomerHistory] = useState<CustomerHistoryRecord[]>([])
+  const [historyLoadError, setHistoryLoadError] = useState("")
+  const [historySearch, setHistorySearch] = useState("")
+  const [deleteCustomerBusy, setDeleteCustomerBusy] = useState(false)
   const [paymentLoadError, setPaymentLoadError] = useState("")
   const [paymentSearch, setPaymentSearch] = useState("")
   const [calendarDate, setCalendarDate] = useState(new Date())
@@ -256,6 +274,7 @@ export default function AdminDashboard() {
       { data: recurringScheduleData, error: recurringScheduleError },
       { data: jobData, error: jobError },
       { data: paymentData, error: paymentError },
+      { data: historyData, error: historyError },
     ] = await Promise.all([
       supabase
         .from("customers")
@@ -335,6 +354,12 @@ export default function AdminDashboard() {
         .select("*")
         .order("id", { ascending: false })
         .limit(500),
+
+      supabase
+        .from("customer_history")
+        .select("*")
+        .order("record_at", { ascending: false, nullsFirst: false })
+        .limit(1000),
     ])
 
     if (
@@ -372,6 +397,13 @@ export default function AdminDashboard() {
     setRecurringSchedules((recurringScheduleData || []) as RecurringSchedule[])
     setJobs((jobData || []) as Job[])
     setPayments((paymentData || []) as Payment[])
+    setCustomerHistory((historyData || []) as CustomerHistoryRecord[])
+    setHistoryLoadError(
+      historyError
+        ? "Customer history could not be loaded. Apply the customer-history database migration and refresh."
+        : ""
+    )
+    if (historyError) console.error("Customer history loading error:", historyError)
     setPaymentLoadError(
       paymentError
         ? "Payment history could not be loaded. Check the payments table permissions and refresh."
@@ -390,6 +422,44 @@ export default function AdminDashboard() {
     // loadDashboard is defined inside this component and intentionally runs once on mount.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
+
+  const handleDeleteCustomer = async (customer: Customer) => {
+    const fullName = `${customer.first_name} ${customer.last_name}`.trim()
+    const confirmed = window.confirm(
+      `PERMANENTLY DELETE ${fullName}?\n\nEmail: ${customer.email || "No email on file"}\n\nThis removes the customer from the active directory and deletes operational records. Payment/refund records, signed agreements, cancellation history, completed/cancelled jobs, and historical appointments are preserved in their respective history records.\n\nThis cannot be undone. Continue?`
+    )
+    if (!confirmed) return
+
+    setDeleteCustomerBusy(true)
+    setErrorMessage("")
+    try {
+      const { data: { session }, error: sessionError } = await supabase.auth.getSession()
+      if (sessionError || !session?.access_token) {
+        throw new Error("Your admin session expired. Please sign in again.")
+      }
+
+      const response = await fetch("/api/admin/delete-customer", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${session.access_token}`,
+        },
+        body: JSON.stringify({ customerId: customer.id }),
+      })
+      const result = await response.json()
+      if (!response.ok) throw new Error(result.error || "Customer deletion failed.")
+
+      setManageCustomerId(null)
+      setManageEditMode(false)
+      await loadDashboard()
+      window.alert(`${fullName} was deleted from the active customer directory. Preserved records are available in Customer History and Payment History.`)
+    } catch (error) {
+      console.error("Delete customer error:", error)
+      setErrorMessage(error instanceof Error ? error.message : "We couldn't delete this customer. No changes should have been committed.")
+    } finally {
+      setDeleteCustomerBusy(false)
+    }
+  }
 
   const handleLogout = async () => {
     await supabase.auth.signOut()
@@ -2311,6 +2381,8 @@ export default function AdminDashboard() {
       String(payment.customer_service_id ?? ""),
       customerName,
       customer?.email || "",
+      payment.customer_name_snapshot || "",
+      payment.customer_email_snapshot || "",
       payment.status || "",
       payment.payment_method || "",
       payment.square_payment_id || "",
@@ -3186,6 +3258,7 @@ export default function AdminDashboard() {
               ["recurring", "Recurring Services"],
               ["job-history", "Job History"],
               ["billing", "Payment History"],
+              ["customer-history", "Customer History"],
               ["manage-customers", "Customers"],
             ] as const).map(([tab, label]) => (
               <button key={tab} type="button" onClick={() => { setAdminTab(tab); if (tab === "manage-customers") { setManageCustomerId(null); setManageEditMode(false) }; setErrorMessage("") }} className={`rounded-xl px-4 py-3 text-sm font-black transition ${adminTab === tab ? "bg-[#678739] text-white" : "text-[#0A1821]/65 hover:bg-[#F1F5EA]"}`}>
@@ -3210,7 +3283,7 @@ export default function AdminDashboard() {
           </div>
         ) : (
           <>
-            {adminTab !== "add-customer" && adminTab !== "manage-customers" ? (
+            {adminTab !== "add-customer" && adminTab !== "manage-customers" && adminTab !== "customer-history" ? (
             <>
             {adminTab === "calendar" && (
               <>
@@ -3694,10 +3767,11 @@ export default function AdminDashboard() {
                           <div>
                             <p className="font-black">Payment #{payment.id} · {formatPaymentAmount(payment.amount)}</p>
                             <p className="mt-1 text-sm font-semibold text-[#0A1821]/70">
-                              {customer ? `${customer.first_name} ${customer.last_name}` : `Customer ID ${payment.customer_id ?? "unknown"}`}
+                              {customer ? `${customer.first_name} ${customer.last_name}` : payment.customer_name_snapshot || `Customer ID ${payment.customer_id ?? "unknown"}`}
                             </p>
+                            {payment.customer_email_snapshot && <p className="mt-1 text-xs text-[#0A1821]/55">{payment.customer_email_snapshot}</p>}
                             <p className="mt-1 text-xs text-[#0A1821]/60">
-                              Job ID: {payment.job_id ?? "Not linked"} · Customer ID: {payment.customer_id ?? "unknown"}
+                              Job ID: {payment.job_id ?? "Not linked"} · Customer ID: {payment.customer_id ?? "Archived customer"}
                             </p>
                             <p className="mt-1 text-xs text-[#0A1821]/60">
                               {paymentDate ? formatDateTime(paymentDate) : "Date unavailable"} · Method: {(payment.payment_method || "unknown").replaceAll("_", " ")}
@@ -4938,6 +5012,29 @@ export default function AdminDashboard() {
             )}
 
             </>
+            ) : adminTab === "customer-history" ? (
+              <section className="rounded-3xl border border-[#0A1821]/10 bg-white p-6 shadow-sm sm:p-8">
+                <p className="font-extrabold uppercase tracking-[0.15em] text-[#678739]">Archived Records</p>
+                <h2 className="mt-2 text-3xl font-black">Customer History</h2>
+                <p className="mt-2 max-w-3xl text-sm leading-6 text-[#0A1821]/60">Historical appointments, completed or cancelled jobs, signed service agreements, and service cancellation records remain here after a customer is removed. Financial records remain in Payment History.</p>
+                {historyLoadError && <p className="mt-4 rounded-xl bg-amber-50 p-4 text-sm font-semibold text-amber-800">{historyLoadError}</p>}
+                <input value={historySearch} onChange={e => setHistorySearch(e.target.value)} placeholder="Search archived customer name, email, or record type..." className="mt-6 w-full rounded-xl border border-[#0A1821]/15 px-4 py-3" />
+                <div className="mt-5 space-y-3">
+                  {customerHistory.filter(record => `${record.customer_name} ${record.customer_email || ""} ${record.record_type}`.toLowerCase().includes(historySearch.toLowerCase())).map(record => (
+                    <details key={record.id} className="rounded-2xl border border-[#0A1821]/10 bg-[#F8FAF5] p-4">
+                      <summary className="cursor-pointer list-none">
+                        <div className="flex flex-wrap items-center justify-between gap-3">
+                          <div><p className="font-black">{record.customer_name}</p><p className="mt-1 text-xs text-[#0A1821]/55">{record.customer_email || "No email saved"} · {record.record_type.replaceAll("_", " ")}</p></div>
+                          <div className="text-right"><p className="text-sm font-bold">{record.record_at ? formatDateTime(record.record_at) : "Date unavailable"}</p><p className="mt-1 text-[11px] text-[#0A1821]/45">Record #{record.original_record_id ?? "—"}</p></div>
+                        </div>
+                      </summary>
+                      <pre className="mt-4 max-h-96 overflow-auto whitespace-pre-wrap break-words rounded-xl bg-white p-4 text-xs leading-5 text-[#0A1821]/75">{JSON.stringify(record.details, null, 2)}</pre>
+                    </details>
+                  ))}
+                  {!historyLoadError && customerHistory.length === 0 && <p className="py-10 text-center text-sm text-[#0A1821]/55">No archived customer history yet. Records will appear here when a customer is deleted.</p>}
+                  {customerHistory.length > 0 && customerHistory.filter(record => `${record.customer_name} ${record.customer_email || ""} ${record.record_type}`.toLowerCase().includes(historySearch.toLowerCase())).length === 0 && <p className="py-8 text-center text-sm text-[#0A1821]/55">No history records match that search.</p>}
+                </div>
+              </section>
             ) : adminTab === "add-customer" ? (
               <section className="rounded-3xl border border-[#0A1821]/10 bg-white p-6 shadow-sm sm:p-8">
                 <p className="font-extrabold uppercase tracking-[0.15em] text-[#678739]">Prospective Customer</p>
@@ -5008,7 +5105,7 @@ export default function AdminDashboard() {
                   const consultationCompleted = consultationAppointment?.status === "completed" || ["consultation_completed", "recurring_service_scheduled"].includes(customer.status)
                   const days = ["Sunday","Monday","Tuesday","Wednesday","Thursday","Friday","Saturday"]
                   return <div className="rounded-3xl border border-[#0A1821]/10 bg-white p-6 shadow-sm sm:p-8">
-                    <div className="flex flex-wrap items-start justify-between gap-4"><div><p className="text-xs font-extrabold uppercase tracking-[0.15em] text-[#678739]">Customer Profile</p><h3 className="mt-2 text-2xl font-black">{customer.first_name} {customer.last_name}</h3><p className="mt-1 text-sm text-[#0A1821]/55">Customer #{customer.id} · {customer.status}</p></div><div className="flex gap-2"><button type="button" onClick={() => setManageEditMode(v => !v)} className="rounded-full border border-[#0A1821]/15 px-4 py-2 text-sm font-black">{manageEditMode ? "Cancel Edit" : "Edit Details"}</button>{service?.status === "active" && <button type="button" disabled={recurringBusy} onClick={() => handleStopService(service)} className="rounded-full bg-red-50 px-4 py-2 text-sm font-black text-red-700 disabled:opacity-50">Cancel Service</button>}</div></div>
+                    <div className="flex flex-wrap items-start justify-between gap-4"><div><p className="text-xs font-extrabold uppercase tracking-[0.15em] text-[#678739]">Customer Profile</p><h3 className="mt-2 text-2xl font-black">{customer.first_name} {customer.last_name}</h3><p className="mt-1 text-sm text-[#0A1821]/55">Customer #{customer.id} · {customer.status}</p></div><div className="flex flex-wrap gap-2"><button type="button" onClick={() => setManageEditMode(v => !v)} className="rounded-full border border-[#0A1821]/15 px-4 py-2 text-sm font-black">{manageEditMode ? "Cancel Edit" : "Edit Details"}</button>{service?.status === "active" && <button type="button" disabled={recurringBusy || deleteCustomerBusy} onClick={() => handleStopService(service)} className="rounded-full bg-red-50 px-4 py-2 text-sm font-black text-red-700 disabled:opacity-50">Cancel Service</button>}<button type="button" disabled={deleteCustomerBusy || manageSaving || recurringBusy} onClick={() => void handleDeleteCustomer(customer)} className="rounded-full border border-red-200 bg-red-50 px-4 py-2 text-sm font-black text-red-700 disabled:cursor-not-allowed disabled:opacity-50">{deleteCustomerBusy ? "Deleting..." : "Delete Customer"}</button></div></div>
                     <div className="mt-6 rounded-2xl border border-[#678739]/25 bg-[#F7F9F4] p-5">
                       <div className="flex flex-wrap items-center justify-between gap-2"><div><h4 className="font-black">Consultation Appointment</h4><p className="mt-1 text-xs text-[#0A1821]/55">{consultationCompleted ? "This consultation has been completed. The appointment is kept here for reference." : "Schedule it now, change the time later, or leave it unscheduled while you follow up."}</p></div><span className="rounded-full bg-white px-3 py-1 text-[10px] font-black uppercase text-[#536f2e]">{consultationCompleted ? "Consultation Completed" : manageConsultationDate && manageConsultationTime ? "Scheduled" : "Awaiting Schedule"}</span></div>
                       {consultationCompleted ? <div className="mt-4 rounded-xl bg-white p-4"><p className="text-xs font-extrabold uppercase text-[#0A1821]/45">Completed Consultation Date & Time</p><p className="mt-1 text-sm font-bold">{consultationAppointment ? new Date(consultationAppointment.scheduled_at).toLocaleString("en-US", { dateStyle: "long", timeStyle: "short" }) : manageConsultationDate && manageConsultationTime ? new Date(`${manageConsultationDate}T${manageConsultationTime}`).toLocaleString("en-US", { dateStyle: "long", timeStyle: "short" }) : "Completed — appointment details unavailable"}</p></div> : <><div className="mt-4 grid gap-3 sm:grid-cols-2"><label className="text-sm font-bold">Consultation Date<input type="date" min={new Date().toISOString().slice(0,10)} value={manageConsultationDate} onChange={e=>setManageConsultationDate(e.target.value)} className="mt-1 w-full rounded-xl border border-[#0A1821]/15 bg-white px-3 py-2" /></label><label className="text-sm font-bold">Consultation Time<input type="time" value={manageConsultationTime} onChange={e=>setManageConsultationTime(e.target.value)} className="mt-1 w-full rounded-xl border border-[#0A1821]/15 bg-white px-3 py-2" /></label></div><div className="mt-3 flex flex-wrap justify-end gap-2"><button type="button" onClick={()=>{setManageConsultationDate("");setManageConsultationTime("")}} className="rounded-full border border-[#0A1821]/15 bg-white px-4 py-2 text-xs font-black">Clear Date & Time</button><button type="button" disabled={manageConsultationBusy} onClick={()=>void handleSaveConsultation(customer)} className="rounded-full bg-[#678739] px-4 py-2 text-xs font-black text-white disabled:opacity-50">{manageConsultationBusy ? "Saving..." : "Save Consultation"}</button></div></>}
