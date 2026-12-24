@@ -5937,15 +5937,15 @@ const nameParts = name.split(/\s+/)
 
 
 
-          <p className="font-semibold">
+          <div className="flex flex-wrap items-center gap-x-5 gap-y-2 font-semibold">
 
+            <a href="/privacy-policy" className="transition hover:text-[#678739]">Privacy Policy</a>
 
+            <a href="/terms" className="transition hover:text-[#678739]">Terms &amp; Conditions</a>
 
-            Colorado Springs, Colorado
+            <span>Colorado Springs, Colorado</span>
 
-
-
-          </p>
+          </div>
 
 
 
