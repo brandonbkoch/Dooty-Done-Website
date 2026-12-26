@@ -3,6 +3,7 @@
 import { useEffect, useState } from "react"
 import { useRouter } from "next/navigation"
 import { supabase } from "../../lib/supabase"
+import SmsInbox from "@/components/admin/SmsInbox"
 
 type Customer = {
   id: number
@@ -130,7 +131,7 @@ export default function AdminDashboard() {
   const router = useRouter()
 
   const [loading, setLoading] = useState(true)
-  const [adminTab, setAdminTab] = useState<"calendar" | "quotes" | "recurring" | "job-history" | "billing" | "customer-history" | "add-customer" | "manage-customers">("calendar")
+  const [adminTab, setAdminTab] = useState<"calendar" | "quotes" | "recurring" | "job-history" | "billing" | "customer-history" | "add-customer" | "manage-customers" | "sms-inbox">("calendar")
   const [manageSearch, setManageSearch] = useState("")
   const [manageCustomerId, setManageCustomerId] = useState<number | null>(null)
   const [manageEditMode, setManageEditMode] = useState(false)
@@ -3259,6 +3260,7 @@ export default function AdminDashboard() {
               ["job-history", "Job History"],
               ["billing", "Payment History"],
               ["customer-history", "Customer History"],
+              ["sms-inbox", "SMS Inbox"],
               ["manage-customers", "Customers"],
             ] as const).map(([tab, label]) => (
               <button key={tab} type="button" onClick={() => { setAdminTab(tab); if (tab === "manage-customers") { setManageCustomerId(null); setManageEditMode(false) }; setErrorMessage("") }} className={`rounded-xl px-4 py-3 text-sm font-black transition ${adminTab === tab ? "bg-[#678739] text-white" : "text-[#0A1821]/65 hover:bg-[#F1F5EA]"}`}>
@@ -3285,6 +3287,8 @@ export default function AdminDashboard() {
           <>
             {adminTab !== "add-customer" && adminTab !== "manage-customers" && adminTab !== "customer-history" ? (
             <>
+            {adminTab === "sms-inbox" && <SmsInbox />}
+
             {adminTab === "calendar" && (
               <>
             <div className="grid gap-5 sm:grid-cols-2 lg:grid-cols-4">
