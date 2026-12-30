@@ -47,6 +47,24 @@ function normalizePhoneNumber(phone: string): string | null {
   return null
 }
 
+function getSafeMediaExceptionDetails(error: unknown) {
+  const exceptionName = error instanceof Error && /^[A-Za-z][A-Za-z0-9]{0,63}$/.test(error.name)
+    ? error.name
+    : "UnknownError"
+  const errorObject = error && typeof error === "object"
+    ? error as { code?: unknown; cause?: unknown }
+    : null
+  const causeObject = errorObject?.cause && typeof errorObject.cause === "object"
+    ? errorObject.cause as { code?: unknown }
+    : null
+  const rawCode = errorObject?.code ?? causeObject?.code
+  const systemErrorCode = typeof rawCode === "string" && /^[A-Za-z0-9_]{1,32}$/.test(rawCode)
+    ? rawCode
+    : null
+
+  return { exceptionName, systemErrorCode }
+}
+
 export async function GET(request: Request) {
   const auth = await authorize(request)
   if ("response" in auth) return auth.response
@@ -64,6 +82,8 @@ export async function GET(request: Request) {
     const accountSid = process.env.TWILIO_ACCOUNT_SID
     const authToken = process.env.TWILIO_AUTH_TOKEN
     if (!accountSid || !authToken) return Response.json({ error: "Twilio media access is not configured." }, { status: 500 })
+    let failureStage = "stored_url_parse"
+    let lastUpstreamStatus: number | null = null
     try {
       // Only fetch the canonical Twilio API host stored by the inbound webhook.
       // Follow redirects manually so credentials are never forwarded to another host.
@@ -72,28 +92,68 @@ export async function GET(request: Request) {
         return Response.json({ error: "Stored media URL is invalid." }, { status: 400 })
       }
       const authorization = `Basic ${Buffer.from(`${accountSid}:${authToken}`).toString("base64")}`
+      failureStage = "initial_twilio_fetch"
       let mediaResponse = await fetch(mediaUrl, {
         headers: { Authorization: authorization },
         cache: "no-store",
         redirect: "manual",
       })
+      lastUpstreamStatus = mediaResponse.status
       if ([301, 302, 303, 307, 308].includes(mediaResponse.status)) {
+        failureStage = "redirect_validation"
         const location = mediaResponse.headers.get("location")
-        if (!location) return Response.json({ error: "Twilio returned an invalid media redirect." }, { status: 502 })
+        if (!location) {
+          console.error("Twilio media retrieval failed.", {
+            attachmentId: id,
+            stage: failureStage,
+            exceptionName: null,
+            systemErrorCode: null,
+            upstreamStatus: mediaResponse.status,
+          })
+          return Response.json({
+            error: "Twilio returned an invalid media redirect.",
+            code: "TWILIO_REDIRECT_MISSING_LOCATION",
+            upstreamStatus: mediaResponse.status,
+          }, { status: 502 })
+        }
         const redirectedUrl = new URL(location, mediaUrl)
-        const allowedRedirectHosts = new Set(["media.twiliocdn.com", "api.twilio.com"])
+        const allowedRedirectHosts = new Set(["media.twiliocdn.com", "api.twilio.com", "mms.twiliocdn.com"])
         if (redirectedUrl.protocol !== "https:" || !allowedRedirectHosts.has(redirectedUrl.hostname)) {
-          return Response.json({ error: "Twilio returned an untrusted media redirect." }, { status: 502 })
+          console.error("Twilio media retrieval failed.", {
+            attachmentId: id,
+            stage: failureStage,
+            exceptionName: null,
+            systemErrorCode: null,
+            upstreamStatus: mediaResponse.status,
+          })
+          return Response.json({
+            error: "Twilio returned an untrusted media redirect.",
+            code: "TWILIO_REDIRECT_REJECTED",
+            upstreamStatus: mediaResponse.status,
+          }, { status: 502 })
         }
         // Twilio's CDN redirect is a signed media URL; do not forward the account token.
+        failureStage = "redirected_media_fetch"
         mediaResponse = await fetch(redirectedUrl, { cache: "no-store", redirect: "error" })
+        lastUpstreamStatus = mediaResponse.status
       }
       if (!mediaResponse.ok) {
-        console.error("Twilio media fetch failed:", mediaResponse.status)
-        return Response.json({ error: "The image could not be retrieved from Twilio." }, { status: 502 })
+        console.error("Twilio media retrieval failed.", {
+          attachmentId: id,
+          stage: failureStage,
+          exceptionName: null,
+          systemErrorCode: null,
+          upstreamStatus: mediaResponse.status,
+        })
+        return Response.json({
+          error: "The image could not be retrieved from Twilio.",
+          code: "TWILIO_UPSTREAM_HTTP_ERROR",
+          upstreamStatus: mediaResponse.status,
+        }, { status: 502 })
       }
       const contentType = mediaResponse.headers.get("content-type") || attachment.content_type || "application/octet-stream"
       if (!contentType.startsWith("image/")) return Response.json({ error: "This attachment is not a supported image." }, { status: 415 })
+      failureStage = "response_body_read"
       const bytes = await mediaResponse.arrayBuffer()
       return new Response(bytes, { status: 200, headers: {
         "Content-Type": contentType,
@@ -103,8 +163,19 @@ export async function GET(request: Request) {
         "X-Content-Type-Options": "nosniff",
       } })
     } catch (error) {
-      console.error("Twilio media retrieval error:", error)
-      return Response.json({ error: "The image could not be retrieved." }, { status: 502 })
+      const { exceptionName, systemErrorCode } = getSafeMediaExceptionDetails(error)
+      console.error("Twilio media retrieval failed.", {
+        attachmentId: id,
+        stage: failureStage,
+        exceptionName,
+        systemErrorCode,
+        upstreamStatus: lastUpstreamStatus,
+      })
+      return Response.json({
+        error: "The image could not be retrieved.",
+        code: "TWILIO_MEDIA_FETCH_EXCEPTION",
+        ...(lastUpstreamStatus === null ? {} : { upstreamStatus: lastUpstreamStatus }),
+      }, { status: 502 })
     }
   }
 

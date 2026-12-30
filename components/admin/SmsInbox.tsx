@@ -1,6 +1,6 @@
 "use client"
 
-import { useCallback, useEffect, useMemo, useState } from "react"
+import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { supabase } from "@/lib/supabase"
 
 type Conversation = {
@@ -8,6 +8,10 @@ type Conversation = {
   last_message: string | null; last_message_at: string | null; unread_count: number
 }
 type SmsAttachment = { id: number; message_id: number; content_type: string }
+type MediaState =
+  | { status: "loading" }
+  | { status: "loaded"; url: string }
+  | { status: "error"; message: string }
 type SmsMessage = {
   id: number; conversation_id: number; direction: "inbound" | "outbound"; message_body: string
   status: string; created_at: string; attachments?: SmsAttachment[]
@@ -20,7 +24,9 @@ export default function SmsInbox() {
   const [conversations, setConversations] = useState<Conversation[]>([])
   const [customers, setCustomers] = useState<SmsCustomer[]>([])
   const [messages, setMessages] = useState<SmsMessage[]>([])
-  const [mediaUrls, setMediaUrls] = useState<Record<number, string>>({})
+  const [loadedConversationId, setLoadedConversationId] = useState<number | null>(null)
+  const [messageRefreshVersion, setMessageRefreshVersion] = useState(0)
+  const [mediaStates, setMediaStates] = useState<Record<number, MediaState>>({})
   const [selectedId, setSelectedId] = useState<number | null>(null)
   const [search, setSearch] = useState("")
   const [draft, setDraft] = useState("")
@@ -30,6 +36,16 @@ export default function SmsInbox() {
   const [showNew, setShowNew] = useState(false)
   const [newCustomerId, setNewCustomerId] = useState("")
   const [newSearch, setNewSearch] = useState("")
+  const selectedConversationRef = useRef<number | null>(null)
+  const messageRequestVersionRef = useRef(0)
+  const mediaStatesRef = useRef(mediaStates)
+  const mediaObjectUrlsRef = useRef(new Map<number, string>())
+
+  function selectConversation(conversationId: number) {
+    selectedConversationRef.current = conversationId
+    messageRequestVersionRef.current += 1
+    setSelectedId(conversationId)
+  }
 
   const getToken = useCallback(async () => {
     const { data, error: sessionError } = await supabase.auth.getSession()
@@ -58,10 +74,40 @@ export default function SmsInbox() {
   }, [request])
 
   const loadMessages = useCallback(async (conversationId: number) => {
+    const requestVersion = ++messageRequestVersionRef.current
     try {
       const result = await request(`${API}?conversationId=${conversationId}`)
-      setMessages(result.messages || [])
+      if (
+        selectedConversationRef.current !== conversationId ||
+        messageRequestVersionRef.current !== requestVersion
+      ) return
+
+      const nextMessages = result.messages || []
+      const nextAttachments = nextMessages.flatMap((message: SmsMessage) => message.attachments || [])
+      const shouldRetryFailedAttachments = nextAttachments.some(
+        (attachment: SmsAttachment) => mediaStatesRef.current[attachment.id]?.status === "error"
+      )
+      setMessages(nextMessages)
+      setLoadedConversationId(conversationId)
+      if (shouldRetryFailedAttachments) {
+        setMessageRefreshVersion(version => version + 1)
+      }
+      setMediaStates(current => Object.fromEntries(
+        nextAttachments.map((attachment: SmsAttachment) => {
+          const existingState = current[attachment.id]
+          return [
+            attachment.id,
+            existingState?.status === "loaded"
+              ? existingState
+              : { status: "loading" } satisfies MediaState,
+          ]
+        })
+      ))
       await request(API, { method: "PATCH", body: JSON.stringify({ conversationId }) })
+      if (
+        selectedConversationRef.current !== conversationId ||
+        messageRequestVersionRef.current !== requestVersion
+      ) return
       setConversations(current => current.map(item => item.id === conversationId ? { ...item, unread_count: 0 } : item))
     } catch (err) { setError(err instanceof Error ? err.message : "Could not load messages.") }
   }, [request])
@@ -85,36 +131,161 @@ export default function SmsInbox() {
 
   useEffect(() => {
     if (selectedId !== null) void loadMessages(selectedId)
-    else setMessages([])
+    else {
+      setMessages([])
+      setLoadedConversationId(null)
+    }
   }, [selectedId, loadMessages])
+
+  const visibleMessages = useMemo(
+    () => loadedConversationId === selectedId ? messages : [],
+    [loadedConversationId, messages, selectedId]
+  )
+  const attachments = useMemo(
+    () => visibleMessages.flatMap(message => message.attachments || []),
+    [visibleMessages]
+  )
+  const attachmentsRef = useRef(attachments)
+  const mediaRequestKey = `${selectedId ?? "none"}:${messageRefreshVersion}:${attachments.map(item => item.id).join(",")}`
+
+  useEffect(() => {
+    mediaStatesRef.current = mediaStates
+  }, [mediaStates])
+
+  useEffect(() => {
+    attachmentsRef.current = attachments
+  }, [attachments])
+
+  useEffect(() => () => {
+    for (const objectUrl of mediaObjectUrlsRef.current.values()) {
+      URL.revokeObjectURL(objectUrl)
+    }
+    mediaObjectUrlsRef.current.clear()
+  }, [])
 
   // Retrieve image bytes with the admin bearer token; never put credentials in an image URL.
   useEffect(() => {
     let cancelled = false
-    const objectUrls: string[] = []
+    const currentAttachments = attachmentsRef.current
+    const activeAttachmentIds = new Set(currentAttachments.map(attachment => attachment.id))
+    for (const [attachmentId, objectUrl] of mediaObjectUrlsRef.current) {
+      if (!activeAttachmentIds.has(attachmentId)) {
+        URL.revokeObjectURL(objectUrl)
+        mediaObjectUrlsRef.current.delete(attachmentId)
+      }
+    }
+
+    if (!currentAttachments.length) {
+      return () => { cancelled = true }
+    }
+
+    const attachmentsToLoad = currentAttachments.filter(
+      attachment => mediaStatesRef.current[attachment.id]?.status !== "loaded"
+    )
+    if (!attachmentsToLoad.length) {
+      return () => { cancelled = true }
+    }
+
     async function loadMedia() {
-      const attachments = messages.flatMap(message => message.attachments || [])
-      if (!attachments.length) { setMediaUrls({}); return }
+      let token: string
       try {
-        const token = await getToken()
-        const entries = await Promise.all(attachments.map(async attachment => {
+        token = await getToken()
+        if (cancelled) return
+      } catch {
+        console.error("SMS attachment authentication failed; image requests were not sent.", {
+          attachmentIds: attachmentsToLoad.map(attachment => attachment.id),
+          status: "not_sent",
+        })
+        if (!cancelled) {
+          setMediaStates(current => ({ ...current, ...Object.fromEntries(attachmentsToLoad.map(attachment => [
+            attachment.id,
+            { status: "error", message: "Could not load this image. Please refresh the inbox or sign in again." } satisfies MediaState,
+          ])) }))
+        }
+        return
+      }
+
+      await Promise.all(attachmentsToLoad.map(async attachment => {
+        let responseStatus: number | null = null
+        try {
           const response = await fetch(`${API}?mediaId=${attachment.id}`, {
             headers: { Authorization: `Bearer ${token}` }, cache: "no-store",
           })
-          if (!response.ok) throw new Error("An image attachment could not be loaded.")
+          responseStatus = response.status
+          if (!response.ok) {
+            const result = await response.json().catch(() => null) as {
+              code?: unknown
+              upstreamStatus?: unknown
+            } | null
+            const diagnosticCode = typeof result?.code === "string" && /^[A-Z0-9_]{1,64}$/.test(result.code)
+              ? result.code
+              : "MEDIA_REQUEST_FAILED"
+            const upstreamStatus = Number.isInteger(result?.upstreamStatus) &&
+              Number(result?.upstreamStatus) >= 100 && Number(result?.upstreamStatus) <= 599
+              ? Number(result?.upstreamStatus)
+              : null
+            console.error("SMS attachment request failed.", {
+              attachmentId: attachment.id,
+              status: response.status,
+              diagnosticCode,
+              upstreamStatus,
+            })
+            const diagnosticMessage = diagnosticCode === "TWILIO_REDIRECT_MISSING_LOCATION"
+              ? "Twilio returned a media redirect without a destination."
+              : diagnosticCode === "TWILIO_REDIRECT_REJECTED"
+                ? "Twilio returned a redirect the server does not allow."
+                : diagnosticCode === "TWILIO_UPSTREAM_HTTP_ERROR" && upstreamStatus !== null
+                  ? `Twilio returned HTTP ${upstreamStatus}.`
+                  : diagnosticCode === "TWILIO_MEDIA_FETCH_EXCEPTION"
+                    ? "The server encountered an error retrieving the media from Twilio."
+                    : "The media request failed."
+            const upstreamStatusDetail = upstreamStatus !== null && diagnosticCode !== "TWILIO_UPSTREAM_HTTP_ERROR"
+              ? ` Upstream HTTP status ${upstreamStatus}.`
+              : ""
+            if (!cancelled) {
+              setMediaStates(current => ({
+                ...current,
+                [attachment.id]: {
+                  status: "error",
+                  message: `Could not load this image: ${diagnosticMessage}${upstreamStatusDetail} (${diagnosticCode}). Refresh the inbox to try again.`,
+                },
+              }))
+            }
+            return
+          }
+
           const blob = await response.blob()
+          if (cancelled) return
           const objectUrl = URL.createObjectURL(blob)
-          objectUrls.push(objectUrl)
-          return [attachment.id, objectUrl] as const
-        }))
-        if (!cancelled) setMediaUrls(Object.fromEntries(entries))
-      } catch (err) {
-        if (!cancelled) setError(err instanceof Error ? err.message : "Could not load image attachments.")
-      }
+          const previousObjectUrl = mediaObjectUrlsRef.current.get(attachment.id)
+          if (previousObjectUrl) URL.revokeObjectURL(previousObjectUrl)
+          mediaObjectUrlsRef.current.set(attachment.id, objectUrl)
+          setMediaStates(current => ({
+            ...current,
+            [attachment.id]: { status: "loaded", url: objectUrl },
+          }))
+        } catch (error) {
+          console.error("SMS attachment request encountered an error.", {
+            attachmentId: attachment.id,
+            status: responseStatus ?? "network_error",
+            errorName: error instanceof Error ? error.name : "unknown",
+          })
+          if (!cancelled) {
+            setMediaStates(current => ({
+              ...current,
+              [attachment.id]: {
+                status: "error",
+                message: "Could not load this image. Check your connection and refresh the inbox to retry.",
+              },
+            }))
+          }
+        }
+      }))
     }
+
     void loadMedia()
-    return () => { cancelled = true; objectUrls.forEach(url => URL.revokeObjectURL(url)) }
-  }, [messages, getToken])
+    return () => { cancelled = true }
+  }, [mediaRequestKey, getToken])
 
   const filteredConversations = useMemo(() => conversations.filter(item =>
     `${item.customer_name || ""} ${item.phone_number} ${item.last_message || ""}`.toLowerCase().includes(search.toLowerCase())
@@ -131,7 +302,7 @@ export default function SmsInbox() {
     try {
       const result = await request(API, { method: "POST", body: JSON.stringify({ conversationId: selectedId, message: draft.trim() }) })
       setDraft("")
-      if (result.conversationId) setSelectedId(result.conversationId)
+      if (result.conversationId) selectConversation(result.conversationId)
       await loadConversations(false)
       if (result.conversationId) await loadMessages(result.conversationId)
     } catch (err) { setError(err instanceof Error ? err.message : "Message could not be sent.") }
@@ -145,7 +316,7 @@ export default function SmsInbox() {
     try {
       const result = await request(API, { method: "POST", body: JSON.stringify({ customerId: Number(newCustomerId), message: draft.trim() }) })
       setDraft(""); setShowNew(false); setNewCustomerId(""); setNewSearch("")
-      await loadConversations(false); setSelectedId(result.conversationId)
+      await loadConversations(false); selectConversation(result.conversationId)
       if (result.conversationId) await loadMessages(result.conversationId)
     } catch (err) { setError(err instanceof Error ? err.message : "Could not start conversation.") }
     finally { setSending(false) }
@@ -179,7 +350,7 @@ export default function SmsInbox() {
       <div className="grid min-h-[620px] lg:grid-cols-[340px_minmax(0,1fr)]">
         <aside className="border-b border-[#0A1821]/10 lg:border-b-0 lg:border-r"><div className="p-4"><input value={search} onChange={event => setSearch(event.target.value)} placeholder="Search conversations..." className="w-full rounded-xl border border-[#0A1821]/15 px-4 py-3 text-sm outline-none focus:border-[#678739]" /></div>
           <div className="max-h-[540px] overflow-y-auto">{loading && <p className="p-5 text-sm text-[#0A1821]/50">Loading conversations...</p>}
-            {!loading && filteredConversations.map(item => <button key={item.id} type="button" onClick={() => setSelectedId(item.id)} className={`block w-full border-t border-[#0A1821]/5 px-4 py-4 text-left transition hover:bg-[#F1F5EA]/70 ${selectedId === item.id ? "bg-[#F1F5EA]" : "bg-white"}`}>
+            {!loading && filteredConversations.map(item => <button key={item.id} type="button" onClick={() => selectConversation(item.id)} className={`block w-full border-t border-[#0A1821]/5 px-4 py-4 text-left transition hover:bg-[#F1F5EA]/70 ${selectedId === item.id ? "bg-[#F1F5EA]" : "bg-white"}`}>
               <div className="flex items-center justify-between gap-2"><span className="truncate font-black text-[#0A1821]">{item.customer_name || item.phone_number}</span>{item.unread_count > 0 && <span className="rounded-full bg-[#678739] px-2 py-0.5 text-xs font-black text-white">{item.unread_count}</span>}</div>
               <div className="mt-1 flex items-center justify-between gap-2 text-xs text-[#0A1821]/50"><span>{item.customer_name ? item.phone_number : "Unknown number"}</span><span className="shrink-0">{formatTime(item.last_message_at)}</span></div>
               <p className="mt-2 truncate text-sm text-[#0A1821]/65">{item.last_message || "No messages yet"}</p></button>)}
@@ -187,18 +358,23 @@ export default function SmsInbox() {
         </aside>
         <div className="flex min-h-[620px] flex-col">{selected ? <>
           <div className="border-b border-[#0A1821]/10 px-5 py-4"><h3 className="font-black text-[#0A1821]">{selected.customer_name || "Unknown sender"}</h3><p className="mt-0.5 text-sm text-[#0A1821]/55">{selected.phone_number}</p></div>
-          <div className="flex-1 space-y-3 overflow-y-auto bg-[#FEFBF7] p-5">{messages.map(message => <div key={message.id} className={`flex ${message.direction === "outbound" ? "justify-end" : "justify-start"}`}>
+          <div className="flex-1 space-y-3 overflow-y-auto bg-[#FEFBF7] p-5">{visibleMessages.map(message => <div key={message.id} className={`flex ${message.direction === "outbound" ? "justify-end" : "justify-start"}`}>
             <div className={`max-w-[85%] rounded-2xl px-4 py-3 shadow-sm ${message.direction === "outbound" ? "bg-[#678739] text-white" : "border border-[#0A1821]/10 bg-white text-[#0A1821]"}`}>
               {message.message_body && <p className="whitespace-pre-wrap break-words text-sm">{message.message_body}</p>}
-              {!!message.attachments?.length && <div className="mt-2 space-y-2">{message.attachments.map(attachment => <div key={attachment.id}>
-                {attachment.content_type.startsWith("image/") ? (mediaUrls[attachment.id]
-                  ? <a href={mediaUrls[attachment.id]} target="_blank" rel="noreferrer"><img src={mediaUrls[attachment.id]} alt="Customer sent attachment" className="max-h-80 max-w-full rounded-lg object-contain" /></a>
-                  : <p className="text-xs opacity-70">Loading image...</p>)
-                  : <p className="text-xs opacity-70">Attachment received ({attachment.content_type}).</p>}
-              </div>)}</div>}
+              {!!message.attachments?.length && <div className="mt-2 space-y-2">{message.attachments.map(attachment => {
+                const mediaState = mediaStates[attachment.id]
+                return <div key={attachment.id}>
+                  {attachment.content_type.startsWith("image/") ? (mediaState?.status === "loaded"
+                    ? <a href={mediaState.url} target="_blank" rel="noreferrer"><img src={mediaState.url} alt="Customer sent attachment" className="max-h-80 max-w-full rounded-lg object-contain" /></a>
+                    : mediaState?.status === "error"
+                      ? <p role="status" className="text-xs text-red-700">{mediaState.message}</p>
+                      : <p className="text-xs opacity-70">Loading image...</p>)
+                    : <p className="text-xs opacity-70">Attachment received ({attachment.content_type}).</p>}
+                </div>
+              })}</div>}
               <p className={`mt-2 text-[10px] ${message.direction === "outbound" ? "text-white/70" : "text-[#0A1821]/40"}`}>{formatTime(message.created_at)}{message.direction === "outbound" && message.status ? ` · ${message.status}` : ""}</p>
             </div></div>)}
-            {messages.length === 0 && <p className="py-10 text-center text-sm text-[#0A1821]/45">No messages in this conversation yet.</p>}</div>
+            {visibleMessages.length === 0 && <p className="py-10 text-center text-sm text-[#0A1821]/45">No messages in this conversation yet.</p>}</div>
           <form onSubmit={sendMessage} className="border-t border-[#0A1821]/10 bg-white p-4"><textarea value={draft} onChange={event => setDraft(event.target.value)} rows={3} maxLength={1500} placeholder="Write a text message..." className="w-full resize-y rounded-xl border border-[#0A1821]/15 px-4 py-3 text-sm outline-none focus:border-[#678739]" />
             <div className="mt-3 flex items-center justify-between gap-3"><span className="text-xs text-[#0A1821]/45">{draft.length}/1500 characters</span><button disabled={!draft.trim() || sending} className="rounded-xl bg-[#678739] px-5 py-3 text-sm font-black text-white disabled:cursor-not-allowed disabled:opacity-50">{sending ? "Sending..." : "Send Text"}</button></div></form>
         </> : <div className="flex flex-1 flex-col items-center justify-center p-8 text-center"><div className="text-4xl">💬</div><h3 className="mt-3 text-lg font-black text-[#0A1821]">Your messages</h3><p className="mt-1 max-w-sm text-sm leading-6 text-[#0A1821]/55">Choose a conversation to view its history and reply, or start a new conversation with an SMS-opted-in customer.</p></div>}</div>

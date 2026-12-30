@@ -5,6 +5,29 @@ import { useRouter } from "next/navigation"
 import { supabase } from "../../lib/supabase"
 import SmsInbox from "@/components/admin/SmsInbox"
 
+const MAX_COMPLETION_PHOTO_SIZE = 10 * 1024 * 1024
+const COMPLETION_PHOTO_EXTENSIONS: Record<string, string> = {
+  "image/jpeg": "jpg",
+  "image/png": "png",
+  "image/webp": "webp",
+}
+
+const getCompletionPhotoValidationError = (file: File) => {
+  if (!COMPLETION_PHOTO_EXTENSIONS[file.type]) {
+    return "Choose a JPEG, PNG, or WebP image for the completion photo."
+  }
+
+  if (file.size === 0) {
+    return "The selected photo is empty. Choose another image."
+  }
+
+  if (file.size > MAX_COMPLETION_PHOTO_SIZE) {
+    return "The completion photo must be 10 MiB or smaller."
+  }
+
+  return null
+}
+
 type Customer = {
   id: number
   first_name: string
@@ -2879,6 +2902,13 @@ export default function AdminDashboard() {
       return
     }
 
+    const photoValidationError =
+      getCompletionPhotoValidationError(completionPhoto)
+    if (photoValidationError) {
+      setErrorMessage(photoValidationError)
+      return
+    }
+
     if (!completionGateClosed) {
       setErrorMessage(
         "Please confirm the gate is closed before finishing the job."
@@ -2889,172 +2919,233 @@ export default function AdminDashboard() {
     setJobActionBusy(true)
     setErrorMessage("")
 
-    const fileExtension = completionPhoto.name.includes(".")
-      ? completionPhoto.name.split(".").pop()?.toLowerCase() || "jpg"
-      : "jpg"
+    let uploadedFilePath: string | null = null
+    let jobWasUpdated = false
+    const cleanupPhotoIfUnreferenced = async () => {
+      if (!uploadedFilePath) return
 
-    const filePath = `${job.id}/${Date.now()}.${fileExtension}`
+      const filePath = uploadedFilePath
 
-    // ------------------------------------------------------------
-    // 1. Upload completion photo
-    // ------------------------------------------------------------
+      try {
+        const { data: currentJob, error: verificationError } = await supabase
+          .from("jobs")
+          .select("completion_photo_url")
+          .eq("id", job.id)
+          .maybeSingle()
 
-    const { error: uploadError } = await supabase.storage
-      .from("job-completion-photos")
-      .upload(filePath, completionPhoto, {
-        cacheControl: "3600",
-        upsert: false,
-      })
+        if (verificationError) {
+          console.error(
+            "Completion photo cleanup verification error:",
+            verificationError
+          )
+          return
+        }
 
-    if (uploadError) {
-      console.error("Completion photo upload error:", uploadError)
+        if (!currentJob) {
+          console.error(
+            "Completion photo cleanup skipped: job reference could not be confirmed."
+          )
+          return
+        }
 
+        if (currentJob.completion_photo_url === filePath) return
+
+        const { error: cleanupError } = await supabase.storage
+          .from("job-completion-photos")
+          .remove([filePath])
+
+        if (cleanupError) {
+          console.error("Completion photo cleanup error:", cleanupError)
+          return
+        }
+
+        uploadedFilePath = null
+      } catch (cleanupException) {
+        console.error(
+          "Completion photo cleanup exception:",
+          cleanupException
+        )
+      }
+    }
+
+    try {
+      const fileExtension = COMPLETION_PHOTO_EXTENSIONS[completionPhoto.type]
+      const filePath = `${job.id}/${Date.now()}.${fileExtension}`
+
+      // ------------------------------------------------------------
+      // 1. Upload completion photo
+      // ------------------------------------------------------------
+
+      const { error: uploadError } = await supabase.storage
+        .from("job-completion-photos")
+        .upload(filePath, completionPhoto, {
+          cacheControl: "3600",
+          upsert: false,
+        })
+
+      if (uploadError) {
+        console.error("Completion photo upload error:", uploadError)
+        setErrorMessage(
+          "We couldn't upload the completion photo. Please try again."
+        )
+        return
+      }
+
+      uploadedFilePath = filePath
+
+      // ------------------------------------------------------------
+      // 2. Mark job completed
+      // ------------------------------------------------------------
+
+      const { error: updateError } = await supabase
+        .from("jobs")
+        .update({
+          status: "completed",
+          completed_at: new Date().toISOString(),
+          completion_photo_url: filePath,
+          gate_closed: true,
+        })
+        .eq("id", job.id)
+
+      if (updateError) {
+        console.error("Complete job update error:", updateError)
+        setErrorMessage(
+          "The photo uploaded, but we couldn't mark the job completed."
+        )
+
+        // Only delete after a successful read confirms this job does not
+        // reference the uploaded path. If the check is uncertain, preserve it.
+        await cleanupPhotoIfUnreferenced()
+
+        return
+      }
+
+      jobWasUpdated = true
+
+      // ------------------------------------------------------------
+      // 3. Process payment
+      //
+      // The payment route automatically determines whether:
+      // - this is the customer's free first cleanup
+      // - the customer should be charged
+      // - the job was already paid
+      //
+      // A payment failure does NOT undo the completed job.
+      // ------------------------------------------------------------
+
+      const paymentResult = await chargeCompletedJob(job.id)
+
+      // ------------------------------------------------------------
+      // 4. Send completed-service customer email
+      // ------------------------------------------------------------
+
+      const notificationSent = await sendCustomerJobNotification(
+        job.id,
+        "completed"
+      )
+
+      // ------------------------------------------------------------
+      // 5. Clean up UI state
+      // ------------------------------------------------------------
+
+      setCompletionPhoto(null)
+      setCompletionGateClosed(false)
+      setSelectedJobId(null)
+
+      await loadDashboard()
+
+      // ------------------------------------------------------------
+      // 6. Tell Brandon exactly what happened
+      // ------------------------------------------------------------
+
+      if (!paymentResult.success) {
+        if (notificationSent) {
+          alert(
+            "Job completed and customer notification sent, but the payment could not be processed.\n\n" +
+              paymentResult.error
+          )
+        } else {
+          alert(
+            "Job completed, but the payment and customer notification could not be processed.\n\n" +
+              `Payment: ${paymentResult.error}`
+          )
+        }
+
+        return
+      }
+
+      if (paymentResult.freeCleanupApplied) {
+        if (notificationSent) {
+          alert(
+            "Job completed!\n\n" +
+              "This customer's first cleanup was applied as FREE.\n\n" +
+              "Completion photo saved and customer notification sent."
+          )
+        } else {
+          alert(
+            "Job completed!\n\n" +
+              "This customer's first cleanup was applied as FREE.\n\n" +
+              "Completion photo saved, but the customer notification email could not be sent."
+          )
+        }
+
+        return
+      }
+
+      if (paymentResult.alreadyPaid) {
+        if (notificationSent) {
+          alert(
+            "Job completed!\n\n" +
+              "This job was already recorded as paid.\n\n" +
+              "Completion photo saved and customer notification sent."
+          )
+        } else {
+          alert(
+            "Job completed!\n\n" +
+              "This job was already recorded as paid.\n\n" +
+              "Completion photo saved, but the customer notification email could not be sent."
+          )
+        }
+
+        return
+      }
+
+      const paidAmount =
+        paymentResult.payment?.amount !== undefined &&
+        paymentResult.payment?.amount !== null
+          ? Number(paymentResult.payment.amount)
+          : null
+
+      const paidAmountText =
+        paidAmount !== null && Number.isFinite(paidAmount)
+          ? `$${paidAmount.toFixed(2)}`
+          : "the agreed amount"
+
+      if (notificationSent) {
+        alert(
+          `Job completed!\n\n` +
+            `Square charged ${paidAmountText} successfully.\n\n` +
+            "Payment recorded, completion photo saved, and customer notification sent."
+        )
+      } else {
+        alert(
+          `Job completed!\n\n` +
+            `Square charged ${paidAmountText} successfully.\n\n` +
+            "Payment recorded and completion photo saved, but the customer notification email could not be sent."
+        )
+      }
+    } catch (error) {
+      console.error("Complete job unexpected error:", error)
+      if (!jobWasUpdated) {
+        await cleanupPhotoIfUnreferenced()
+      }
       setErrorMessage(
-        "We couldn't upload the completion photo. Please try again."
+        jobWasUpdated
+          ? "The job was marked completed, but a later step failed. Check the job and payment status before trying again."
+          : "We couldn't complete the job because an unexpected error occurred. Please try again."
       )
-
+    } finally {
       setJobActionBusy(false)
-      return
-    }
-
-    // ------------------------------------------------------------
-    // 2. Mark job completed
-    // ------------------------------------------------------------
-
-    const { error: updateError } = await supabase
-      .from("jobs")
-      .update({
-        status: "completed",
-        completed_at: new Date().toISOString(),
-        completion_photo_url: filePath,
-        gate_closed: true,
-      })
-      .eq("id", job.id)
-
-    if (updateError) {
-      console.error("Complete job update error:", updateError)
-
-      setErrorMessage(
-        "The photo uploaded, but we couldn't mark the job completed."
-      )
-
-      setJobActionBusy(false)
-      return
-    }
-
-    // ------------------------------------------------------------
-    // 3. Process payment
-    //
-    // The payment route automatically determines whether:
-    // - this is the customer's free first cleanup
-    // - the customer should be charged
-    // - the job was already paid
-    //
-    // A payment failure does NOT undo the completed job.
-    // ------------------------------------------------------------
-
-    const paymentResult = await chargeCompletedJob(job.id)
-
-    // ------------------------------------------------------------
-    // 4. Send completed-service customer email
-    // ------------------------------------------------------------
-
-    const notificationSent = await sendCustomerJobNotification(
-      job.id,
-      "completed"
-    )
-
-    // ------------------------------------------------------------
-    // 5. Clean up UI state
-    // ------------------------------------------------------------
-
-    setCompletionPhoto(null)
-    setCompletionGateClosed(false)
-    setSelectedJobId(null)
-
-    await loadDashboard()
-
-    setJobActionBusy(false)
-
-    // ------------------------------------------------------------
-    // 6. Tell Brandon exactly what happened
-    // ------------------------------------------------------------
-
-    if (!paymentResult.success) {
-      if (notificationSent) {
-        alert(
-          "Job completed and customer notification sent, but the payment could not be processed.\n\n" +
-            paymentResult.error
-        )
-      } else {
-        alert(
-          "Job completed, but the payment and customer notification could not be processed.\n\n" +
-            `Payment: ${paymentResult.error}`
-        )
-      }
-
-      return
-    }
-
-    if (paymentResult.freeCleanupApplied) {
-      if (notificationSent) {
-        alert(
-          "Job completed!\n\n" +
-            "This customer's first cleanup was applied as FREE.\n\n" +
-            "Completion photo saved and customer notification sent."
-        )
-      } else {
-        alert(
-          "Job completed!\n\n" +
-            "This customer's first cleanup was applied as FREE.\n\n" +
-            "Completion photo saved, but the customer notification email could not be sent."
-        )
-      }
-
-      return
-    }
-
-    if (paymentResult.alreadyPaid) {
-      if (notificationSent) {
-        alert(
-          "Job completed!\n\n" +
-            "This job was already recorded as paid.\n\n" +
-            "Completion photo saved and customer notification sent."
-        )
-      } else {
-        alert(
-          "Job completed!\n\n" +
-            "This job was already recorded as paid.\n\n" +
-            "Completion photo saved, but the customer notification email could not be sent."
-        )
-      }
-
-      return
-    }
-
-    const paidAmount =
-      paymentResult.payment?.amount !== undefined &&
-      paymentResult.payment?.amount !== null
-        ? Number(paymentResult.payment.amount)
-        : null
-
-    const paidAmountText =
-      paidAmount !== null && Number.isFinite(paidAmount)
-        ? `$${paidAmount.toFixed(2)}`
-        : "the agreed amount"
-
-    if (notificationSent) {
-      alert(
-        `Job completed!\n\n` +
-          `Square charged ${paidAmountText} successfully.\n\n` +
-          "Payment recorded, completion photo saved, and customer notification sent."
-      )
-    } else {
-      alert(
-        `Job completed!\n\n` +
-          `Square charged ${paidAmountText} successfully.\n\n` +
-          "Payment recorded and completion photo saved, but the customer notification email could not be sent."
-      )
     }
   }
 
@@ -5212,11 +5303,18 @@ export default function AdminDashboard() {
 
                   <input
                     type="file"
-                    accept="image/*"
+                    accept="image/jpeg,image/png,image/webp"
                     capture="environment"
-                    onChange={(event) =>
-                      setCompletionPhoto(event.target.files?.[0] || null)
-                    }
+                    onChange={(event) => {
+                      const selectedFile = event.target.files?.[0] || null
+                      setCompletionPhoto(selectedFile)
+
+                      if (!selectedFile) return
+
+                      const validationError =
+                        getCompletionPhotoValidationError(selectedFile)
+                      setErrorMessage(validationError || "")
+                    }}
                     disabled={jobActionBusy}
                     className="mt-3 block w-full text-sm"
                   />
